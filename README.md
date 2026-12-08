@@ -138,6 +138,17 @@ Get the latest build from [**GitHub Releases**](https://github.com/dlxarl/Trace/
 
 Builds are not code-signed (macOS uses an ad-hoc signature), so your OS will warn on first launch. On macOS, right-click the app and choose Open; the first time you save an API key, macOS may ask for Keychain access: choose Allow.
 
+### Nix
+
+Linux and macOS users with [Nix](https://nixos.org) can run or install Trace from the flake:
+
+```bash
+nix run github:dlxarl/Trace
+nix profile install github:dlxarl/Trace
+```
+
+The flake also provides `trace-mcp` (the MCP server), an overlay for NixOS / nix-darwin / home-manager and a dev shell (`nix develop`). See [docs/NIX.md](docs/NIX.md).
+
 ## Development
 
 **Requirements:** Node.js 18+ (20+ recommended) and npm.

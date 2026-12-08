@@ -106,6 +106,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Platform & Window State
   platform: process.platform,
+  /** 'nix' when started by the Nix flake's wrapper: updates come from Nix, not GitHub downloads. */
+  installedVia: process.env.TRACE_INSTALLED_VIA === 'nix' ? 'nix' : 'download',
   isFullScreen: () => ipcRenderer.invoke('window:isFullScreen'),
   onFullScreenChange: (callback: (isFull: boolean) => void) => {
     const handler = (_: any, isFull: boolean) => callback(isFull);

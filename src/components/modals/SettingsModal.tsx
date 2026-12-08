@@ -549,6 +549,11 @@ const UpdateResultRow: React.FC<{ result: UpdateCheckResult }> = ({ result }) =>
           View release
         </a>
       </div>
+      {(window as any).electronAPI?.installedVia === 'nix' && (
+        <div className="text-zinc-500 mt-1.5">
+          Installed with Nix: update with <code className="font-mono">nix profile upgrade</code>, or <code className="font-mono">nix flake update</code> in the flake that pins Trace.
+        </div>
+      )}
       {latest.notes && <ReleaseNotes markdown={latest.notes} className="mt-2 max-h-[220px] overflow-y-auto rounded-[3px] border border-[var(--t-border)] bg-[var(--t-bg)] px-3 py-2" />}
     </div>
   );

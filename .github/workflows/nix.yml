@@ -1,0 +1,43 @@
+name: Nix
+
+on:
+  push:
+    branches: [main]
+    paths: ['flake.nix', 'flake.lock', 'nix/**', 'package.json', 'package-lock.json', '.github/workflows/nix.yml']
+  pull_request:
+    paths: ['flake.nix', 'flake.lock', 'nix/**', 'package.json', 'package-lock.json', '.github/workflows/nix.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: nix build
+        run: |
+          set -o pipefail
+          if ! nix build -L .#trace 2>&1 | tee build.log; then
+            got=$(grep -oE 'got: +sha256-[A-Za-z0-9+/=]+' build.log | awk '{print $2}' | tail -1)
+            if [ -n "$got" ]; then
+              echo "::error file=nix/package.nix::npmDepsHash is out of date after a package-lock.json change. Set it to: $got"
+            fi
+            exit 1
+          fi
+
+      - name: nix flake check
+        run: nix flake check -L
+
+      - name: MCP server starts
+        run: |
+          echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            | ./result/bin/trace-mcp --workspace "$RUNNER_TEMP" | head -c 2000 | grep -q '"serverInfo"'
