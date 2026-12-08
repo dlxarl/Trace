@@ -1,4 +1,3 @@
-import { Tooltip } from '@/components/common/Tooltip';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Entity,
@@ -10,53 +9,25 @@ import {
   TabType,
   Workspace,
 } from '@/types';
-import { EntityIcon, getEntityTypeColor } from '@/components/common/EntityIcon';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { ApiQuickSourceModal } from '@/components/modals/ApiQuickSourceModal';
 import { isSafeUrl } from '@/utils/url';
 import {
   ChevronRight,
-  ChevronDown,
-  FolderKanban,
-  Network,
-  LayoutDashboard,
-  Search,
   Plus,
-  Share2,
   Trash2,
-  Download,
-  Upload,
-  FileInput,
-  Blocks,
-  CalendarRange,
-  RefreshCw,
   ExternalLink,
-  Copy,
-  Hash,
-  Pin,
-  Check,
-  FolderOpen,
-  Settings,
-  Keyboard,
-  Users,
-  Link2,
-  StickyNote,
-  FileText,
   Bookmark,
-  Globe,
-  Zap,
   X,
   Play,
-  Code,
-  ScanSearch,
   Filter,
   ArrowDownAZ,
   ArrowDownWideNarrow,
-  PanelLeftClose,
-  Table2,
-  PanelLeftOpen,
 } from 'lucide-react';
-import { Select } from '@/components/common/Select';
+import { ActivityRail } from './ActivityRail';
+import { ExplorerContextMenu, type ExplorerContextMenuState } from './ExplorerContextMenu';
+import { NewQuickSourceModal } from '@/components/modals/NewQuickSourceModal';
+import { OSINT_STARTER_PACK } from '@/services/quickSources/starterPack';
 
 interface LeftSidebarProps {
   isOpen: boolean;
@@ -105,70 +76,7 @@ interface LeftSidebarProps {
 
 type ExplorerView = 'entities' | 'links' | 'sources' | 'notes' | 'tools';
 
-const RailButton: React.FC<{ active?: boolean; title: string; label: string; expanded?: boolean; shortcut?: string; onClick?: () => void; children: React.ReactNode }> = ({
-  active,
-  title,
-  label,
-  expanded,
-  shortcut,
-  onClick,
-  children,
-}) => {
-  const description = RAIL_HELP[label] ?? (title.includes('—') ? title.split('—').slice(1).join('—').trim() : undefined);
-  return (
-    <Tooltip tip={{ title: label, shortcut, description }}>
-      <button
-        type="button"
-        onClick={onClick}
-        className={`relative h-[28px] flex items-center rounded-[3px] [&>svg]:w-[15px] [&>svg]:h-[15px] [&>svg]:shrink-0 ${
-          expanded ? 'w-full px-2 gap-2.5 justify-start' : 'w-[30px] justify-center'
-        } ${
-          active
-            ? 'text-zinc-100 before:absolute before:-left-[4px] before:top-1 before:bottom-1 before:w-[2px] before:bg-[var(--t-accent)]'
-            : 'text-zinc-500 hover:text-zinc-200 hover:bg-[var(--t-hover)]'
-        }`}
-      >
-        {children}
-        {expanded && (
-          <>
-            <span className="text-[11.5px] truncate flex-1 text-left">{label}</span>
-            {shortcut && <span className="text-[10px] text-zinc-600 font-mono shrink-0">{shortcut}</span>}
-          </>
-        )}
-      </button>
-    </Tooltip>
-  );
-};
-
-/** What each rail button does, in one line. */
-const RAIL_HELP: Record<string, string> = {
-  Graph: 'The investigation as a link graph: drag, connect and filter entities.',
-  'Case brief': 'Objective, key numbers and the working document of this case.',
-  Records: 'Every entity as a sortable table or cards, with bulk tag, merge and delete.',
-  Search: 'Search names, aliases, attributes, sources and notes.',
-  Timeline: 'Relationship periods and source dates on one time axis.',
-  Tools: 'Run OSINT tools, browse the marketplace, manage the MCP server.',
-  'Import data': 'Add results from SpiderFoot, CSV files, indicator lists or JSON, after a review.',
-  'Import case': 'Open an investigation from a .zip or folder as a new case.',
-  'Export case': 'Save this case as a .zip you can share or back up.',
-  Shortcuts: 'All keyboard shortcuts in one sheet.',
-  Settings: 'Appearance, saving, storage, network and updates.',
-  Collapse: 'Hide the labels and keep only icons.',
-  'Show labels': 'Show a name next to each icon.',
-};
-
-const RailGroup: React.FC<{ title: string; expanded: boolean }> = ({ title, expanded }) =>
-  expanded ? <div className="t-label px-2 pt-2 pb-0.5 w-full">{title}</div> : <div className="w-5 h-px bg-[var(--t-border)] my-1" aria-hidden />;
-
-interface SidebarContextMenuState {
-  visible: boolean;
-  x: number;
-  y: number;
-  itemType: 'entity' | 'relationship' | 'source' | 'note';
-  itemId: string;
-  itemTitle: string;
-  extra?: any;
-}
+type SidebarContextMenuState = ExplorerContextMenuState;
 
 export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   isOpen,
@@ -215,12 +123,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 }) => {
   // Collapsible sections
   const currentProject = projects.find((p) => p.id === activeProjectId);
-  const [entitiesOpen, setEntitiesOpen] = useState<boolean>(true);
-  const [relationshipsOpen, setRelationshipsOpen] = useState<boolean>(true);
-  const [quickSourcesOpen, setQuickSourcesOpen] = useState<boolean>(true);
-  const [sourcesOpen, setSourcesOpen] = useState<boolean>(true);
-  const [notesOpen, setNotesOpen] = useState<boolean>(true);
-  const [projectSelectorOpen, setProjectSelectorOpen] = useState<boolean>(false);
 
   // Explorer state (persisted per machine)
   const [view, setView] = useState<ExplorerView>(() => {
@@ -258,63 +160,9 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   // New Quick Source Modal state
   const [newQuickSourceOpen, setNewQuickSourceOpen] = useState<boolean>(false);
-  const [newQsTitle, setNewQsTitle] = useState<string>('');
-  const [newQsUrl, setNewQsUrl] = useState<string>('');
-  const [newQsType, setNewQsType] = useState<string>('webpage');
-  const [newQsDesc, setNewQsDesc] = useState<string>('');
-  const [newQsMethod, setNewQsMethod] = useState<'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'>('GET');
-  const [newQsHeaders, setNewQsHeaders] = useState<string>('');
-  const [newQsBody, setNewQsBody] = useState<string>('');
 
   // API Quick Source Runner Modal state
   const [apiModalQs, setApiModalQs] = useState<QuickSource | null>(null);
-
-  const OSINT_STARTER_PACK: Array<Omit<QuickSource, 'id' | 'created_at'>> = [
-    {
-      title: 'IP-API Geolocation (API)',
-      url: 'http://ip-api.com/json/8.8.8.8',
-      source_type: 'api',
-      method: 'GET',
-      description: 'Free IP geolocation and network lookup JSON API',
-    },
-    {
-      title: 'Crt.sh Certificates (API)',
-      url: 'https://crt.sh/?q=example.com&output=json',
-      source_type: 'api',
-      method: 'GET',
-      description: 'Certificate transparency log search API',
-    },
-    {
-      title: 'VirusTotal',
-      url: 'https://www.virustotal.com',
-      source_type: 'tool',
-      description: 'Analyse suspicious files, domains, IPs and URLs',
-    },
-    {
-      title: 'OSINT Framework',
-      url: 'https://osintframework.com',
-      source_type: 'tool',
-      description: 'Directory of OSINT tools and resources',
-    },
-    {
-      title: 'Wayback Machine',
-      url: 'https://archive.org/web/',
-      source_type: 'archive',
-      description: 'Explore web pages saved over time',
-    },
-    {
-      title: 'Shodan',
-      url: 'https://www.shodan.io',
-      source_type: 'database',
-      description: 'Search engine for connected devices',
-    },
-    {
-      title: 'WHOIS Lookup',
-      url: 'https://who.is',
-      source_type: 'webpage',
-      description: 'Domain and IP WHOIS lookup',
-    },
-  ];
 
   // Custom Context Menu State
   const [contextMenu, setContextMenu] = useState<SidebarContextMenuState | null>(null);
@@ -357,23 +205,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
       extra,
     });
   };
-
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setContextMenu(null);
-  };
-
-  useEffect(() => {
-    if (!projectSelectorOpen) return;
-    const handleOutsideClick = (e: MouseEvent) => {
-      const target = e.target as HTMLElement;
-      if (target && !target.closest('[data-project-selector]') && !target.closest('[data-project-button]')) {
-        setProjectSelectorOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', handleOutsideClick);
-    return () => window.removeEventListener('pointerdown', handleOutsideClick);
-  }, [projectSelectorOpen]);
 
   const handleMouseDownResize = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -446,23 +277,6 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     { id: 'tools', label: 'Bookmarks', count: quickSources.length },
   ];
 
-  const [railExpanded, setRailExpanded] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('trace_rail_expanded') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const toggleRail = () =>
-    setRailExpanded((v) => {
-      try {
-        localStorage.setItem('trace_rail_expanded', v ? '0' : '1');
-      } catch {
-        /* preference lasts for this session */
-      }
-      return !v;
-    });
-
   const handleAdd = () => {
     if (view === 'entities') onCreateEntityModal();
     else if (view === 'links') onCreateRelationshipModal();
@@ -489,59 +303,17 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         title="Drag to resize · double-click to reset"
       />
 
-      {/* Activity rail */}
-      <nav
-        aria-label="Main navigation"
-        className={`${railExpanded ? 'w-[148px] items-stretch px-1.5' : 'w-[38px] items-center'} shrink-0 flex flex-col py-1.5 gap-0.5 border-r border-[var(--t-border)] bg-[var(--t-bg)]`}
-      >
-        <RailGroup title="View" expanded={railExpanded} />
-        <RailButton expanded={railExpanded} label="Graph" shortcut="⌘G" active={activeTabType === 'graph'} title="Graph  (⌘G)" onClick={() => onOpenTab('graph', undefined, 'Interactive Graph')}>
-          <Network />
-        </RailButton>
-        <RailButton expanded={railExpanded} label="Case brief" shortcut="⌘O" active={activeTabType === 'overview'} title="Case brief  (⌘O)" onClick={() => onOpenTab('overview', undefined, 'Project Overview')}>
-          <LayoutDashboard />
-        </RailButton>
- <RailButton expanded={railExpanded} label="Records" active={activeTabType === 'records'} title="Records — all entities as a sortable table or cards, with bulk actions" onClick={() => onOpenTab('records', undefined, 'Records')}>
-          <Table2 />
-        </RailButton>
-        <RailButton expanded={railExpanded} label="Search" shortcut="⌘F" active={activeTabType === 'search'} title="Full-text search  (⌘F)" onClick={() => onOpenTab('search', undefined, 'Full-Text Search')}>
-          <Search />
-        </RailButton>
-        <RailButton expanded={railExpanded} label="Timeline" active={activeTabType === 'timeline'} title="Timeline — relationship periods and source dates" onClick={() => onOpenTab('timeline', undefined, 'Timeline')}>
-          <CalendarRange />
-        </RailButton>
-        <RailGroup title="Tools" expanded={railExpanded} />
-        <RailButton expanded={railExpanded} label="Tools" active={activeTabType === 'tools'} title={isDesktop ? 'Tools — run OSINT tools, marketplace, MCP' : 'Tools — OSINT tool marketplace'} onClick={() => onOpenTab('tools', undefined, 'Tools')}>
-          <Blocks />
-        </RailButton>
-        <div className="flex-1" />
-        <RailGroup title="Data" expanded={railExpanded} />
-        {onImportData && activeProjectId && (
-          <RailButton expanded={railExpanded} label="Import data" title="Import tool output (SpiderFoot, CSV, indicator list, JSON)" onClick={onImportData}>
-            <FileInput />
-          </RailButton>
-        )}
-        <RailButton expanded={railExpanded} label="Import case" title="Import case archive (.zip) or folder" onClick={onImportZip}>
-          <Upload />
-        </RailButton>
-        <RailButton expanded={railExpanded} label="Export case" title="Export case archive (.zip)" onClick={onExportZip}>
-          <Download />
-        </RailButton>
-        <RailGroup title="App" expanded={railExpanded} />
-        {onOpenShortcuts && (
-          <RailButton expanded={railExpanded} label="Shortcuts" shortcut="?" title="Keyboard shortcuts  (?)" onClick={onOpenShortcuts}>
-            <Keyboard />
-          </RailButton>
-        )}
-        {onOpenSettings && (
-          <RailButton expanded={railExpanded} label="Settings" shortcut="⌘," title="Settings  (⌘,)" onClick={onOpenSettings}>
-            <Settings />
-          </RailButton>
-        )}
-        <RailButton expanded={railExpanded} label={railExpanded ? 'Collapse' : 'Show labels'} title={railExpanded ? 'Collapse to icons' : 'Show labels next to icons'} onClick={toggleRail}>
-          {railExpanded ? <PanelLeftClose /> : <PanelLeftOpen />}
-        </RailButton>
-      </nav>
+      <ActivityRail
+        activeTabType={activeTabType}
+        activeProjectId={activeProjectId}
+        isDesktop={isDesktop}
+        onOpenTab={onOpenTab}
+        onImportData={onImportData}
+        onImportZip={onImportZip}
+        onExportZip={onExportZip}
+        onOpenShortcuts={onOpenShortcuts}
+        onOpenSettings={onOpenSettings}
+      />
 
       {/* Explorer */}
       <div className="flex-1 min-w-0 flex flex-col">
@@ -813,262 +585,25 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         )}
       </div>
 
-      {/* Custom Context Menu Everywhere in Sidebar */}
+      {/* Right-click menu for explorer records */}
       {contextMenu && contextMenu.visible && (
-        <div
-          data-sidebar-context-menu
-          className="t-menu fixed z-[80] w-52 select-none"
-          style={{
-            top: `${Math.min(contextMenu.y, window.innerHeight - 240)}px`,
-            left: `${Math.min(contextMenu.x, window.innerWidth - 220)}px`,
-          }}
-        >
-          <div className="px-2.5 pt-1 pb-1.5 border-b border-[var(--t-border)] mb-[3px]">
-            <div className="text-[10px] uppercase font-mono text-zinc-400 font-semibold truncate">
-              {contextMenu.itemType}
-            </div>
-            <div className="text-xs font-semibold text-white truncate">{contextMenu.itemTitle}</div>
-          </div>
-
-          <div className="space-y-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                onOpenTab(contextMenu.itemType, contextMenu.itemId, contextMenu.itemTitle, { isPreview: true });
-                setContextMenu(null);
-              }}
-              className="t-menu-item"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-obsidian-accent" />
-              <span>Open in Preview</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onOpenTab(contextMenu.itemType, contextMenu.itemId, contextMenu.itemTitle, { isPinned: true, isPreview: false });
-                setContextMenu(null);
-              }}
-              className="t-menu-item"
-            >
-              <Pin className="w-3.5 h-3.5 opacity-70" />
-              <span>Open & Pin Tab</span>
-            </button>
-
-            {contextMenu.itemType === 'entity' && (
-              <button
-                type="button"
-                onClick={() => {
-                  onCreateRelationshipModal(contextMenu.itemId);
-                  setContextMenu(null);
-                }}
-                className="t-menu-item"
-              >
-                <Share2 className="w-3.5 h-3.5 opacity-70" />
-                <span>Create Relationship...</span>
-              </button>
-            )}
-
-            {contextMenu.itemType === 'source' && onTogglePinQuickSource && (
-              <button
-                type="button"
-                onClick={() => {
-                  onTogglePinQuickSource(contextMenu.itemId);
-                  setContextMenu(null);
-                }}
-                className="t-menu-item"
-              >
-                <Bookmark />
-                <span>{isSourceQuickPinned?.(contextMenu.itemId) ? 'Remove from Quick Access' : 'Pin to Quick Access'}</span>
-              </button>
-            )}
-
-            <div className="t-menu-sep" />
-
-            <button
-              type="button"
-              onClick={() => copyToClipboard(contextMenu.itemTitle)}
-              className="t-menu-item"
-            >
-              <Copy />
-              <span>Copy Title</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => copyToClipboard(contextMenu.itemId)}
-              className="t-menu-item"
-            >
-              <Hash />
-              <span>Copy ID</span>
-            </button>
-
-            <div className="t-menu-sep" />
-
-            <button
-              type="button"
-              onClick={() => {
-                if (contextMenu.itemType === 'entity') onDeleteEntity?.(contextMenu.itemId);
-                else if (contextMenu.itemType === 'relationship') onDeleteRelationship?.(contextMenu.itemId);
-                else if (contextMenu.itemType === 'source') onDeleteSource?.(contextMenu.itemId);
-                else if (contextMenu.itemType === 'note') onDeleteNote?.(contextMenu.itemId);
-                setContextMenu(null);
-              }}
-              className="t-menu-item !text-rose-400 hover:!bg-rose-500/70 hover:!text-on-accent"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Delete {contextMenu.itemType}</span>
-            </button>
-          </div>
-        </div>
+        <ExplorerContextMenu
+          menu={contextMenu}
+          onClose={() => setContextMenu(null)}
+          onOpenTab={onOpenTab}
+          onCreateRelationship={onCreateRelationshipModal}
+          onTogglePin={onTogglePinQuickSource}
+          isPinned={isSourceQuickPinned}
+          onDeleteEntity={onDeleteEntity}
+          onDeleteRelationship={onDeleteRelationship}
+          onDeleteSource={onDeleteSource}
+          onDeleteNote={onDeleteNote}
+        />
       )}
 
-      {/* Modal to add new Quick Source */}
-      {newQuickSourceOpen && (
-        <div className="fixed inset-0 z-[70] bg-[var(--t-overlay)] flex items-center justify-center p-4">
-          <div className="bg-[var(--t-panel)] border border-[var(--t-border)] rounded max-w-sm w-full shadow-popover text-xs">
-            <div className="t-panel-head justify-between">
-              <div className="text-[12px] font-semibold text-zinc-100">
-                <span>Add tool or API</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setNewQuickSourceOpen(false)}
-                className="text-obsidian-dim hover:text-white p-0.5 rounded"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!newQsTitle.trim()) return;
-                onAddQuickSource?.({
-                  title: newQsTitle.trim(),
-                  url: newQsUrl.trim() || undefined,
-                  source_type: newQsType,
-                  description: newQsDesc.trim() || undefined,
-                  method: newQsType === 'api' ? newQsMethod : undefined,
-                  headers: newQsType === 'api' && newQsHeaders.trim() ? newQsHeaders.trim() : undefined,
-                  body: newQsType === 'api' && newQsBody.trim() ? newQsBody.trim() : undefined,
-                });
-                setNewQsTitle('');
-                setNewQsUrl('');
-                setNewQsDesc('');
-                setNewQsHeaders('');
-                setNewQsBody('');
-                setNewQuickSourceOpen(false);
-              }}
-              className="space-y-3 p-3"
-            >
-              <div>
-                <label className="block text-[11px] text-zinc-500 mb-1">Source Title *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. VirusTotal, Censys, WHOIS..."
-                  value={newQsTitle}
-                  onChange={(e) => setNewQsTitle(e.target.value)}
-                  className="t-input"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-zinc-500 mb-1">
-                  {newQsType === 'api' ? 'API Endpoint URL *' : 'URL (optional)'}
-                </label>
-                <input
-                  type="url"
-                  required={newQsType === 'api'}
-                  placeholder={newQsType === 'api' ? 'https://api.example.com/v1/...' : 'https://...'}
-                  value={newQsUrl}
-                  onChange={(e) => setNewQsUrl(e.target.value)}
-                  className="t-input font-mono text-[11px]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] text-zinc-500 mb-1">Type</label>
-                <Select
-                  value={newQsType}
-                  onChange={(e) => setNewQsType(e.target.value)}
-                  className="t-input cursor-pointer"
-                >
-                  <option value="webpage">Webpage</option>
-                  <option value="tool">OSINT Tool</option>
-                  <option value="database">Database / Registry</option>
-                  <option value="archive">Archive</option>
-                  <option value="social">Social Media</option>
-                  <option value="api">API Endpoint</option>
-                </Select>
-              </div>
-
-              {/* API Specific Fields */}
-              {newQsType === 'api' && (
-                <div className="pl-2.5 border-l border-[var(--t-border)] space-y-2 text-xs">
-                  <div className="flex items-center space-x-2">
-                    <div className="w-1/3">
-                      <label className="block text-[10px] text-zinc-500 mb-1 font-medium">Method</label>
-                      <Select
-                        value={newQsMethod}
-                        onChange={(e) => setNewQsMethod(e.target.value as any)}
-                        className="w-full px-2 py-1 bg-[var(--t-panel)] border border-obsidian-border rounded-lg text-xs font-mono font-bold text-white focus:outline-none focus:border-[var(--t-accent)]"
-                      >
-                        <option value="GET">GET</option>
-                        <option value="POST">POST</option>
-                        <option value="PUT">PUT</option>
-                        <option value="PATCH">PATCH</option>
-                        <option value="DELETE">DELETE</option>
-                      </Select>
-                    </div>
-
-                    <div className="w-2/3">
-                      <label className="block text-[10px] text-zinc-500 mb-1 font-medium">Headers (optional JSON)</label>
-                      <input
-                        type="text"
-                        value={newQsHeaders}
-                        onChange={(e) => setNewQsHeaders(e.target.value)}
-                        placeholder='{"Accept": "application/json"}'
-                        className="w-full px-2 py-1 bg-[var(--t-panel)] border border-obsidian-border rounded-lg text-xs font-mono text-zinc-300 placeholder:text-zinc-600 focus:outline-none focus:border-[var(--t-accent)]"
-                      />
-                    </div>
-                  </div>
-
-                  {['POST', 'PUT', 'PATCH', 'DELETE'].includes(newQsMethod) && (
-                    <div>
-                      <label className="block text-[10px] text-zinc-500 mb-1 font-medium">Request Body</label>
-                      <textarea
-                        rows={2}
-                        value={newQsBody}
-                        onChange={(e) => setNewQsBody(e.target.value)}
-                        placeholder='{"query": "example"}'
-                        className="w-full p-2 bg-[var(--t-panel)] border border-obsidian-border rounded-lg text-xs font-mono text-zinc-300 placeholder:text-zinc-600 focus:outline-none focus:border-[var(--t-accent)] resize-none"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <div className="flex justify-end space-x-2 pt-2 border-t border-obsidian-border">
-                <button
-                  type="button"
-                  onClick={() => setNewQuickSourceOpen(false)}
-                  className="t-btn"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={!newQsTitle.trim() || (newQsType === 'api' && !newQsUrl.trim())}
-                  className="t-btn t-btn-primary"
-                >
-                  Add
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {/* Add a bookmark / API to Quick Access */}
+      {newQuickSourceOpen && onAddQuickSource && (
+        <NewQuickSourceModal onAdd={onAddQuickSource} onClose={() => setNewQuickSourceOpen(false)} />
       )}
 
       {/* Interactive API Requester Modal */}
