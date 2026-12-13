@@ -34,6 +34,8 @@ export interface GraphContextMenuState {
   targetType: 'background' | 'node' | 'edge';
   targetId?: string;
   isNote?: boolean;
+  /** Set when the node stands for a collapsed group. */
+  group?: { label: string };
 }
 
 interface GraphContextMenuProps {
@@ -59,6 +61,7 @@ interface GraphContextMenuProps {
   onCreateRelationshipFromEntity: (sourceEntityId: string) => void;
   onRunTransform: (entity: Entity, transform: TransformDefinition) => void;
   onFocusNeighborhood: (id: string) => void;
+  onExpandGroup: (id: string) => void;
   onSelectNeighbors: (id: string, direction: 'all' | 'in' | 'out') => void;
   onSelectByType: (type: string) => void;
   onHideNode: (id: string) => void;
@@ -89,6 +92,7 @@ export const GraphContextMenu: React.FC<GraphContextMenuProps> = ({
   onCreateRelationshipFromEntity,
   onRunTransform,
   onFocusNeighborhood,
+  onExpandGroup,
   onSelectNeighbors,
   onSelectByType,
   onHideNode,
@@ -258,7 +262,7 @@ export const GraphContextMenu: React.FC<GraphContextMenuProps> = ({
                 className="t-menu-item"
               >
                 <RotateCcw className="w-3.5 h-3.5 text-zinc-400" />
-                <span>Clear Isolation</span>
+                <span>Show Whole Graph</span>
               </button>
             )}
           </div>
@@ -448,7 +452,7 @@ export const GraphContextMenu: React.FC<GraphContextMenuProps> = ({
                 className="t-menu-item"
               >
                 <Crosshair className="w-3.5 h-3.5 opacity-70" />
-                <span>Focus & Isolate Neighbors</span>
+                <span>Focus on This Entity</span>
               </button>
 
               {/* Maltego Graph Selection Tools */}
@@ -530,6 +534,36 @@ export const GraphContextMenu: React.FC<GraphContextMenuProps> = ({
           </>
         );
       })()}
+
+      {/* Collapsed group */}
+      {menu.targetType === 'node' && menu.group && menu.targetId && (
+        <>
+          <div className="px-2.5 pt-1 pb-1.5 border-b border-[var(--t-border)] mb-[3px] text-xs font-semibold text-white truncate">{menu.group.label}</div>
+          <button
+            type="button"
+            onClick={() => {
+              onExpandGroup(menu.targetId!);
+              onClose();
+            }}
+            className="t-menu-item"
+          >
+            <Maximize2 />
+            <span className="flex-1">Expand Group</span>
+            <span className="text-[10px] text-zinc-500 font-mono">Double Click</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onFocusNeighborhood(menu.targetId!);
+              onClose();
+            }}
+            className="t-menu-item"
+          >
+            <Crosshair />
+            <span>Focus on This Group</span>
+          </button>
+        </>
+      )}
 
       {/* Edge Menu */}
       {menu.targetType === 'edge' && selectedEdge && (

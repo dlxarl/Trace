@@ -26,10 +26,16 @@ import {
   ChevronDown,
   ScanSearch,
   Activity,
-  Boxes,
   MousePointer,
   CircleDot,
   GitFork,
+  Crosshair,
+  EyeOff,
+  Lasso,
+  ListTree,
+  Redo2,
+  Undo2,
+  Map as MapIcon,
 } from 'lucide-react';
 import { RelationshipDiscoveryModal } from '@/components/modals/RelationshipDiscoveryModal';
 import { EntityPalette } from './EntityPalette';
@@ -49,11 +55,29 @@ import { buildGraphElements } from './graphElements';
 import { DroppedEntityPrompt } from './DroppedEntityPrompt';
 import { useTransformRunner } from './useTransformRunner';
 import { GraphFilterPanel } from './GraphFilterPanel';
+import { nodesWithin, type GraphFocus } from './focusMode';
+import { collapseGroups, computeIslandLayout, groupEntities, type GroupBy } from './nodeGroups';
+import { GraphGroupMenu } from './GraphGroupMenu';
+import { GraphIslands } from './GraphIslands';
+import { LassoOverlay } from './LassoOverlay';
+import { pointInPolygon } from './lasso';
+import type { Point } from './layoutHistory';
+import { useLayoutHistory } from './useLayoutHistory';
+import { GraphFocusBar } from './GraphFocusBar';
+import { GraphLegend } from './GraphLegend';
+import { GraphMinimap } from './GraphMinimap';
+import { useStoredFlag } from '@/hooks/useStoredFlag';
 import { GraphLayoutSwitch } from './GraphLayoutSwitch';
 import { GraphContextMenu, type GraphContextMenuState } from './GraphContextMenu';
 import { ConnectionDragOverlay, type ConnectionDrag } from './ConnectionDragOverlay';
 import { EdgeHoverCard, NodeHoverCard, type NodeHover } from './GraphHoverCards';
 import type { BatchEntityInput, BatchRelationshipInput } from '@/services/caseActions/batchAdd';
+
+/** Edges drawn by the graph itself: no relationship of the case stands behind them. */
+const isSyntheticEdge = (id: string) => /^(edge-coll|rel-note-|group-edge-)/.test(id);
+
+/** From this many nodes on, effects that repaint every element are skipped. */
+const LARGE_GRAPH = 1500;
 
 const ToolSep: React.FC = () => <div className="w-px h-4 bg-[var(--t-border)] mx-1 shrink-0" />;
 
@@ -126,6 +150,8 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const rootRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
+  /** Same instance as cyRef, for children that must re-render when it appears. */
+  const [cyInstance, setCyInstance] = useState<Core | null>(null);
   const activeLayoutRef = useRef<cytoscape.Layouts | null>(null);
 
   // Discovery Modal state
@@ -136,6 +162,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const [sizeByDegree, setSizeByDegree] = useState<boolean>(true);
   const [clusterLeaves, setClusterLeaves] = useState<boolean>(false);
   const [selectionMenuOpen, setSelectionMenuOpen] = useState<boolean>(false);
+  const [lassoActive, setLassoActive] = useState<boolean>(false);
+  const [groupMenuOpen, setGroupMenuOpen] = useState<boolean>(false);
+  const [groupBy, setGroupBy] = useState<GroupBy>('none');
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(new Set());
 
   // Dropped entity prompt from Palette
   const [droppedEntityPrompt, setDroppedEntityPrompt] = useState<{
@@ -173,7 +203,9 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const [layoutName, setLayoutName] = useState<string>('force');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterPanelOpen, setFilterPanelOpen] = useState<boolean>(false);
-  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const [focus, setFocus] = useState<GraphFocus | null>(null);
+  const [legendOpen, toggleLegend] = useStoredFlag('trace.graph.legend', false);
+  const [minimapOpen, toggleMinimap] = useStoredFlag('trace.graph.minimap', true);
   const [hiddenNodeIds, setHiddenNodeIds] = useState<Set<string>>(new Set());
   const [showNotesOnGraph, setShowNotesOnGraph] = useState<boolean>(true);
   const [showEdgeLabels, setShowEdgeLabels] = useState<boolean>(false);
@@ -234,16 +266,14 @@ export const GraphView: React.FC<GraphViewProps> = ({
     onOpenEntity: (id: string) => void;
     onOpenRelationship: (id: string) => void;
     onOpenNote?: (id: string) => void;
-    focusedNodeId: string | null;
-    clearFocus: () => void;
+    expandGroup: (id: string) => void;
   }>({
     onSelectEntity,
     onSelectRelationship,
     onOpenEntity,
     onOpenRelationship,
     onOpenNote,
-    focusedNodeId,
-    clearFocus: () => {},
+    expandGroup: () => {},
   });
 
   useEffect(() => {
@@ -253,13 +283,13 @@ export const GraphView: React.FC<GraphViewProps> = ({
       onOpenEntity,
       onOpenRelationship,
       onOpenNote,
-      focusedNodeId,
-      clearFocus,
+      expandGroup,
     };
   });
 
   useEffect(() => {
     isInitialFitDoneRef.current = false;
+    setCollapsedGroupIds(new Set()); // group ids repeat between cases
   }, [projectData.project.id]);
 
   // Helper to find target node at mouse position with generous snap hitbox
@@ -522,6 +552,11 @@ export const GraphView: React.FC<GraphViewProps> = ({
       if (target && !target.closest('[data-context-menu]')) {
         setContextMenu((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       }
+      if (target && !target.closest('[data-graph-menu]')) {
+        setSelectionMenuOpen(false);
+        setFilterPanelOpen(false);
+        setGroupMenuOpen(false);
+      }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     window.addEventListener('pointerdown', handleGlobalClick);
@@ -532,7 +567,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   }, []);
 
   // Build Cytoscape Elements (Entities + Notes + Relationships)
-  const elements = useMemo(
+  const baseElements = useMemo(
     () =>
       buildGraphElements(projectData, {
         selectedEntityTypes,
@@ -562,6 +597,20 @@ export const GraphView: React.FC<GraphViewProps> = ({
     palette,
   ]);
 
+  const groups = useMemo(() => groupEntities(projectData.entities, groupBy), [projectData.entities, groupBy]);
+  const expandedGroups = useMemo(() => groups.filter((g) => !collapsedGroupIds.has(g.id)), [groups, collapsedGroupIds]);
+  const elements = useMemo(
+    () => collapseGroups(baseElements, groups.filter((g) => collapsedGroupIds.has(g.id))),
+    [baseElements, groups, collapsedGroupIds],
+  );
+
+  const expandGroup = (id: string) =>
+    setCollapsedGroupIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+
   const graphSearchRef = useRef<HTMLInputElement>(null);
   const hiddenFilterCount =
     ENTITY_TYPES.length - selectedEntityTypes.size + (RELATIONSHIP_STATUSES.length - selectedStatuses.size) + (asOfValid ? 1 : 0);
@@ -577,22 +626,43 @@ export const GraphView: React.FC<GraphViewProps> = ({
     return { nodes, edges };
   }, [elements]);
 
+  const usedStatuses = useMemo(
+    () => new Set<RelationshipStatus>(projectData.relationships.map((r) => r.status || 'confirmed')),
+    [projectData.relationships],
+  );
+  const focusIds = useMemo(() => (focus ? nodesWithin(elements, focus.id, focus.depth) : null), [elements, focus]);
+  const focusName = focus
+    ? (projectData.entities.find((e) => e.id === focus.id)?.name ?? projectData.notes?.find((n) => n.id === focus.id)?.title ?? groups.find((g) => g.id === focus.id)?.label ?? focus.id)
+    : '';
+
   // Workspace keyboard shortcuts (ignored while typing in a field)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (!rootRef.current || rootRef.current.offsetParent === null) return; // graph tab not visible
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.code === 'KeyZ') {
+        e.preventDefault();
+        if (e.shiftKey) history.redo();
+        else history.undo();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === '/') {
         e.preventDefault();
         graphSearchRef.current?.focus();
       } else if (e.key === 'f' || e.key === 'F') {
         cyRef.current?.fit(undefined, 30);
       } else if (e.key === 'l' || e.key === 'L') {
-        runLayout(layoutNameRef.current);
+        runUserLayout(layoutNameRef.current);
+      } else if (e.key === 's' || e.key === 'S') {
+        setLassoActive((on) => !on);
       } else if (e.key === 'n' || e.key === 'N') {
         callbacksRef.current && onCreateEntity();
+      } else if (e.key === 'i' || e.key === 'I') {
+        toggleFocusOnSelection();
+      } else if (e.key === 'Escape' && focus && !contextMenu.visible && !connectionDrag && !isConnectModeActive && !lassoActive) {
+        setFocus(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -617,6 +687,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     });
 
     cyRef.current = cy;
+    setCyInstance(cy);
 
     // Connection drag from node (Key C / Alt / Option / Connect Mode)
     cy.on('tapstart mousedown', 'node', (evt: EventObject) => {
@@ -680,13 +751,20 @@ export const GraphView: React.FC<GraphViewProps> = ({
       }
     });
 
-    // Hover handlers for nodes
+    // Hover handlers for nodes. Only the elements that were highlighted are reset:
+    // touching every element repaints the whole graph (half a second at 5,000 nodes).
+    let hoveredElements = cy.collection();
+    const clearHover = () => {
+      hoveredElements.removeClass('hovered hovered-connected hovered-neighbor');
+      hoveredElements = cy.collection();
+    };
     cy.on('mouseover', 'node', (evt: EventObject) => {
       const node = evt.target;
       const nodeId = node.id();
       const isNote = node.data('isNote');
 
-      cy.elements().removeClass('hovered hovered-connected hovered-neighbor');
+      clearHover();
+      hoveredElements = node.closedNeighborhood();
 
       cy.batch(() => {
         node.addClass('hovered');
@@ -708,7 +786,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     });
 
     cy.on('mouseout', 'node', () => {
-      cy.elements().removeClass('hovered hovered-connected hovered-neighbor');
+      clearHover();
       setHoveredNode(null);
       scheduleLabelUpdate();
     });
@@ -728,7 +806,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       edge.addClass('hovered-connected');
       const container = containerRef.current;
       const oe = evt.originalEvent as MouseEvent | undefined;
-      if (container && oe && !String(edge.id()).startsWith('edge-coll') && !String(edge.id()).startsWith('rel-note-')) {
+      if (container && oe && !isSyntheticEdge(edge.id())) {
         setHoveredEdge({ id: edge.id(), x: oe.clientX, y: oe.clientY });
       }
     });
@@ -748,7 +826,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     // Selection handlers
     cy.on('tap', 'node', (evt: EventObject) => {
       const node = evt.target;
-      if (!node.data('isNote')) {
+      if (!node.data('isNote') && !node.data('isCollection')) {
         callbacksRef.current.onSelectEntity(node.id());
       }
       setContextMenu((prev) => ({ ...prev, visible: false }));
@@ -756,16 +834,13 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
     cy.on('tap', 'edge', (evt: EventObject) => {
       const edge = evt.target;
-      callbacksRef.current.onSelectRelationship(edge.id());
+      if (!isSyntheticEdge(edge.id())) callbacksRef.current.onSelectRelationship(edge.id());
       setContextMenu((prev) => ({ ...prev, visible: false }));
     });
 
     cy.on('tap', (evt: EventObject) => {
       if (evt.target === cy) {
         setContextMenu((prev) => ({ ...prev, visible: false }));
-        if (callbacksRef.current.focusedNodeId) {
-          callbacksRef.current.clearFocus();
-        }
       }
     });
 
@@ -774,20 +849,23 @@ export const GraphView: React.FC<GraphViewProps> = ({
       const node = evt.target;
       if (node.data('isNote')) {
         callbacksRef.current.onOpenNote?.(node.id());
-      } else {
+      } else if (node.data('isGroup')) {
+        callbacksRef.current.expandGroup(node.id());
+      } else if (!node.data('isCollection')) {
         callbacksRef.current.onOpenEntity(node.id());
       }
     });
 
     cy.on('dbltap', 'edge', (evt: EventObject) => {
       const edge = evt.target;
-      callbacksRef.current.onOpenRelationship(edge.id());
+      if (!isSyntheticEdge(edge.id())) callbacksRef.current.onOpenRelationship(edge.id());
     });
 
     // Custom Context menu handlers
     cy.on('cxttap', 'node', (evt: EventObject) => {
       evt.originalEvent?.preventDefault();
       const node = evt.target;
+      if (node.data('isCollection') && !node.data('isGroup')) return; // nothing to offer
       const originalEvt = evt.originalEvent as MouseEvent | undefined;
       const pos = evt.renderedPosition;
       let x = pos.x;
@@ -808,6 +886,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
         targetType: 'node',
         targetId: node.id(),
         isNote: node.data('isNote'),
+        group: node.data('isGroup') ? { label: node.data('label') } : undefined,
       });
       setHoveredNode(null);
     });
@@ -815,6 +894,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     cy.on('cxttap', 'edge', (evt: EventObject) => {
       evt.originalEvent?.preventDefault();
       const edge = evt.target;
+      if (isSyntheticEdge(edge.id())) return;
       const originalEvt = evt.originalEvent as MouseEvent | undefined;
       const pos = evt.renderedPosition;
       let x = pos.x;
@@ -878,6 +958,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
         cy.destroy();
       } catch (e) {}
       cyRef.current = null;
+      setCyInstance(null);
     };
   }, []);
 
@@ -891,12 +972,15 @@ export const GraphView: React.FC<GraphViewProps> = ({
         if (!cy || cy.destroyed() || cy.nodes().length === 0) return undefined;
         const before = (cy.style() as any).json();
         const labelled = cy.nodes().filter((n) => !n.hasClass('label-on'));
+        const outOfFocus = cy.$('.out-of-focus'); // reports always show the whole graph
         try {
+          outOfFocus.removeClass('out-of-focus');
           cy.style().fromJson(buildGraphStyle(GRAPH_PALETTES.light)).update();
           if (cy.nodes().length <= 150) labelled.addClass('label-on');
           return cy.png({ full: true, scale: 2, bg: '#ffffff', maxWidth: 2400, maxHeight: 2400 });
         } finally {
           labelled.removeClass('label-on');
+          outOfFocus.addClass('out-of-focus');
           cy.style().fromJson(before).update();
         }
       }),
@@ -914,6 +998,12 @@ export const GraphView: React.FC<GraphViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolvedTheme]);
 
+  // Where filtered-out nodes were, so that showing them again does not move them.
+  const lastPositionsRef = useRef<{ projectId: string; byId: Map<string, { x: number; y: number }> }>({
+    projectId: projectData.project.id,
+    byId: new Map(),
+  });
+
   // Sync elements into Cytoscape incrementally (diff instead of teardown so
   // existing node positions, selection and viewport survive data changes).
   useEffect(() => {
@@ -923,10 +1013,40 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const nextIds = new Set<string>();
     elements.forEach((el) => nextIds.add(el.data.id));
     const added: any[] = [];
+    // Ids repeat between cases, so positions are only remembered within one.
+    const sameCase = lastPositionsRef.current.projectId === projectData.project.id;
+    if (!sameCase) lastPositionsRef.current = { projectId: projectData.project.id, byId: new Map() };
+    const lastPositions = lastPositionsRef.current.byId;
+
+    // A collapsed group appears in the middle of its members...
+    const groupStart = new Map<string, Point>();
+    elements.forEach((el) => {
+      if (!el.data.isGroup || cy.getElementById(el.data.id).nonempty()) return;
+      const members = (el.data.memberIds as string[]).map((id) => cy.getElementById(id)).filter((n) => n.nonempty());
+      if (members.length === 0) return;
+      groupStart.set(el.data.id, {
+        x: members.reduce((sum, n) => sum + n.position().x, 0) / members.length,
+        y: members.reduce((sum, n) => sum + n.position().y, 0) / members.length,
+      });
+    });
 
     cy.batch(() => {
       cy.elements().forEach((ele) => {
-        if (!nextIds.has(ele.id())) ele.remove();
+        if (nextIds.has(ele.id())) return;
+        if (sameCase && ele.isNode()) {
+          const start = ele.scratch('_groupStart') as Point | undefined;
+          if (start) {
+            // ...and its members come back around wherever it was moved to.
+            const now = ele.position();
+            (ele.data('memberIds') as string[]).forEach((id) => {
+              const p = lastPositions.get(id);
+              if (p) lastPositions.set(id, { x: p.x + now.x - start.x, y: p.y + now.y - start.y });
+            });
+          } else {
+            lastPositions.set(ele.id(), { ...ele.position() });
+          }
+        }
+        ele.remove();
       });
       elements.forEach((el) => {
         const existing = cy.getElementById(el.data.id);
@@ -941,7 +1061,9 @@ export const GraphView: React.FC<GraphViewProps> = ({
             existing.data(el.data);
           }
         } else {
-          added.push(el);
+          const start = groupStart.get(el.data.id);
+          const last = start ?? (el.group === 'nodes' ? lastPositions.get(el.data.id) : undefined);
+          added.push(last ? { ...el, position: { ...last }, ...(start && { scratch: { _groupStart: start } }) } : el);
         }
       });
       if (added.length) {
@@ -999,11 +1121,17 @@ export const GraphView: React.FC<GraphViewProps> = ({
     });
 
     const candidates: LabelCandidate[] = [];
+    const large = cy.nodes().length > LARGE_GRAPH;
+    const onScreen = new Set<string>();
     cy.nodes().forEach((n) => {
-      if (n.hasClass('faded') || n.hasClass('dimmed')) return;
+      if (n.hasClass('faded') || n.hasClass('dimmed') || n.hasClass('out-of-focus')) return;
       const label = n.data('label');
       if (!label) return;
       const rp = n.renderedPosition();
+      if (large) {
+        if (rp.x < -100 || rp.x > w + 100 || rp.y < -40 || rp.y > h + 40) return;
+        onScreen.add(n.id());
+      }
       const deg = n.data('degree') || 0;
       // Selection neighbourhood / search hits go first, but still respect collisions.
       const boosted = forcedIds.has(n.id());
@@ -1056,7 +1184,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       const selEdges = selected.connectedEdges();
       cy.edges().forEach((e) => {
         const isSel = selEdges.contains(e);
-        const emph = isSel || (zoom >= 1.6 && !e.hasClass('dimmed'));
+        const emph = isSel || (zoom >= 1.6 && !e.hasClass('dimmed') && (!large || onScreen.has(e.source().id()) || onScreen.has(e.target().id())));
         if (emph !== e.hasClass('emph')) e.toggleClass('emph', emph);
         const lbl = (isSel && selected.length === 1 && zoom >= 0.6) || (showEdgeLabelsZoomed && !e.hasClass('dimmed') && !e.hasClass('faded') && visible.has(e.source().id()) && visible.has(e.target().id()));
         if (lbl !== e.hasClass('edge-label-on')) e.toggleClass('edge-label-on', lbl);
@@ -1116,26 +1244,61 @@ export const GraphView: React.FC<GraphViewProps> = ({
     if (!cy || cy.destroyed()) return;
 
     cy.batch(() => {
-      cy.elements().unselect();
-      cy.elements().removeClass('dimmed');
+      cy.$(':selected').unselect();
+      cy.$('.dimmed').removeClass('dimmed');
+      // Dimming repaints every element; on a large graph the highlighted links have to do.
+      const dim = cy.nodes().length <= LARGE_GRAPH;
       if (selectedEntityId) {
         const node = cy.getElementById(selectedEntityId);
         if (node.nonempty()) {
           node.select();
-          const hood = node.closedNeighborhood();
-          cy.elements().difference(hood).addClass('dimmed');
+          // The focused node's surroundings are already singled out; dimming would hide steps 2 and 3.
+          if (dim && focus?.id !== selectedEntityId) {
+            const hood = node.closedNeighborhood();
+            cy.elements().difference(hood).addClass('dimmed');
+          }
         }
       } else if (selectedRelationshipId) {
         const edge = cy.getElementById(selectedRelationshipId);
         if (edge.nonempty()) {
           edge.select();
-          const hood = edge.union(edge.connectedNodes());
-          cy.elements().difference(hood).addClass('dimmed');
+          if (dim) {
+            const hood = edge.union(edge.connectedNodes());
+            cy.elements().difference(hood).addClass('dimmed');
+          }
         }
       }
     });
     scheduleLabelUpdate();
-  }, [selectedEntityId, selectedRelationshipId, elements]);
+  }, [selectedEntityId, selectedRelationshipId, elements, focus?.id]);
+
+  // Focus mode: hide everything outside the chosen surroundings. Positions are kept.
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy || cy.destroyed()) return;
+    if (focusIds?.size === 0) {
+      setFocus(null); // the node was deleted, filtered out or collapsed
+      return;
+    }
+    cy.batch(() => {
+      cy.nodes().forEach((n) => {
+        n.toggleClass('out-of-focus', !!focusIds && !focusIds.has(n.id()));
+      });
+      cy.edges().forEach((e) => {
+        e.toggleClass('out-of-focus', !!focusIds && !(focusIds.has(e.source().id()) && focusIds.has(e.target().id())));
+      });
+    });
+    scheduleLabelUpdate();
+  }, [focusIds]);
+
+  // Entering, widening or leaving focus moves the view; data changes while focused do not.
+  const hadFocusRef = useRef(false);
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy || cy.destroyed() || (!focus && !hadFocusRef.current)) return;
+    hadFocusRef.current = !!focus;
+    cy.fit(undefined, focus ? 60 : 30);
+  }, [focus]);
 
   const layoutNameRef = useRef<string>(layoutName);
   useEffect(() => {
@@ -1159,6 +1322,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const animate = nodeCount <= 400;
 
     if (name === 'force' || name === 'cose') {
+      const islands = !opts.pinIds && expandedGroups.length > 0;
       const pin = new Set(opts.pinIds || []);
       const lnodes: LayoutNode[] = cy.nodes().map((n) => {
         const p = n.position();
@@ -1183,9 +1347,11 @@ export const GraphView: React.FC<GraphViewProps> = ({
         target: e.target().id(),
         weight: e.data('verified') === false ? 0.6 : 1,
       }));
-      const positions = computeForceLayout(lnodes, ledges, {
-        iterations: pin.size > 0 ? Math.min(150, defaultIterations(nodeCount)) : undefined,
-      });
+      const positions = islands
+        ? computeIslandLayout(lnodes, ledges, expandedGroups)
+        : computeForceLayout(lnodes, ledges, {
+            iterations: pin.size > 0 ? Math.min(150, defaultIterations(nodeCount)) : undefined,
+          });
       const layout = cy.layout({
         name: 'preset',
         positions: (node: any) => positions[node.id()],
@@ -1233,6 +1399,74 @@ export const GraphView: React.FC<GraphViewProps> = ({
     }
   };
 
+  const stopLayout = () => {
+    const running = activeLayoutRef.current;
+    if (!running) return false;
+    activeLayoutRef.current = null;
+    running.stop();
+    return true;
+  };
+  const arrangedForRef = useRef<GroupBy>('none');
+  const history = useLayoutHistory(cyInstance, {
+    caseId: projectData.project.id,
+    stopLayout,
+    groupBy,
+    onRestoreGroupBy: (by) => {
+      arrangedForRef.current = by; // the positions come back too: no new layout
+      setGroupBy(by);
+      setCollapsedGroupIds(new Set());
+    },
+  });
+
+  /** A layout the user asked for: can be undone, unlike the placing of new nodes. */
+  const runUserLayout = (name: string) => {
+    history.record();
+    runLayout(name);
+  };
+
+  // Choosing a grouping arranges the groups side by side.
+  useEffect(() => {
+    const before = arrangedForRef.current;
+    if (before === groupBy) return;
+    arrangedForRef.current = groupBy;
+    if (groupBy === 'none') return;
+    if (groups.length === 0) {
+      showToast(groupBy === 'tag' ? 'No tag is shared by two or more entities' : 'No type has two or more entities');
+      return;
+    }
+    setLayoutName('force');
+    history.record(before);
+    runLayout('force');
+  }, [groupBy, groups]);
+
+  const handleLasso = (outline: Point[], add: boolean) => {
+    const cy = cyRef.current;
+    setLassoActive(false);
+    if (!cy || cy.destroyed()) return;
+    const inside = cy.nodes().filter((n) => !n.hasClass('out-of-focus') && pointInPolygon(n.renderedPosition(), outline));
+    cy.batch(() => {
+      if (!add) cy.$(':selected').unselect();
+      cy.$('.dimmed').removeClass('dimmed');
+      inside.select();
+    });
+    const total = cy.$('node:selected').length;
+    showToast(total ? `${total} selected: drag to move them together` : 'No nodes inside the outline');
+  };
+
+  const hideSelected = () => {
+    const ids: string[] = [];
+    cyRef.current?.$('node:selected').forEach((n) => {
+      if (n.data('isGroup')) ids.push(...n.data('memberIds'));
+      else if (!n.data('isCollection')) ids.push(n.id());
+    });
+    if (ids.length === 0) {
+      showToast('Select nodes first');
+      return;
+    }
+    setHiddenNodeIds((prev) => new Set([...prev, ...ids]));
+    showToast(`Hidden ${ids.length}: right-click the canvas to bring them back`);
+  };
+
   // Maltego Selection Helpers
   const selectNeighbors = (nodeId: string, direction: 'all' | 'in' | 'out' = 'all') => {
     const cy = cyRef.current;
@@ -1257,7 +1491,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const cy = cyRef.current;
     if (!cy || cy.destroyed()) return;
     cy.elements().unselect();
-    const matched = cy.nodes(`[type = "${entityType}"]`);
+    const matched = cy.nodes(`[type = "${entityType}"]`).not('.out-of-focus');
     matched.select();
     showToast(`Selected ${matched.length} ${entityType} node(s)`);
   };
@@ -1265,7 +1499,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const invertSelection = () => {
     const cy = cyRef.current;
     if (!cy || cy.destroyed()) return;
-    const unselectedNodes = cy.nodes(':unselected');
+    const unselectedNodes = cy.nodes(':unselected').not('.out-of-focus');
     cy.nodes(':selected').unselect();
     unselectedNodes.select();
     showToast(`Inverted selection: ${unselectedNodes.length} nodes selected`);
@@ -1332,53 +1566,40 @@ export const GraphView: React.FC<GraphViewProps> = ({
     });
   };
 
-  // Focus and Highlight Node + Direct Neighbors
-  const focusNodeNeighborhood = (nodeId: string) => {
-    const cy = cyRef.current;
-    if (!cy) return;
+  const focusOn = (id: string) => setFocus((prev) => ({ id, depth: prev?.depth ?? 1 }));
 
-    const targetNode = cy.getElementById(nodeId);
-    if (targetNode.empty()) return;
-
-    setFocusedNodeId(nodeId);
-    const neighborhood = targetNode.neighborhood().add(targetNode);
-
-    cy.elements().removeClass('highlighted faded');
-    cy.elements().difference(neighborhood).addClass('faded');
-    neighborhood.addClass('highlighted');
-
-    cy.animate({
-      fit: {
-        eles: neighborhood,
-        padding: 60,
-      },
-      duration: 350,
-    });
-  };
-
-  const clearFocus = () => {
-    const cy = cyRef.current;
-    if (!cy) return;
-    setFocusedNodeId(null);
-    cy.elements().removeClass('highlighted faded');
+  const toggleFocusOnSelection = () => {
+    if (focus) {
+      setFocus(null);
+      return;
+    }
+    const selected = cyRef.current?.$('node:selected');
+    if (selected && selected.nonempty()) focusOn(selected[0].id());
+    else showToast('Select an entity to focus on');
   };
 
   // Search in Graph
   const handleGraphSearch = (query: string) => {
     setSearchQuery(query);
     const cy = cyRef.current;
-    if (!cy || !query.trim()) return;
+    if (!cy) return;
+    if (!query.trim()) {
+      cy.$('.highlighted, .faded').removeClass('highlighted faded');
+      scheduleLabelUpdate();
+      return;
+    }
 
     const lower = query.toLowerCase();
     const matched = cy.nodes().filter((node) => {
+      if (node.hasClass('out-of-focus')) return false;
       const label = node.data('label') || '';
       const aliases = node.data('aliases') || '';
       return label.toLowerCase().includes(lower) || aliases.toLowerCase().includes(lower);
     });
 
     if (matched.nonempty()) {
-      cy.elements().removeClass('highlighted faded');
-      cy.elements().difference(matched).addClass('faded');
+      cy.$('.highlighted, .faded').removeClass('highlighted faded');
+      if (cy.nodes().length <= LARGE_GRAPH) cy.elements().difference(matched).addClass('faded');
       matched.addClass('highlighted');
       cy.animate({
         fit: {
@@ -1399,6 +1620,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       ...(initialPositions || {}),
     };
     cy.nodes().forEach((node) => {
+      if (node.data('isGroup')) return;
       const pos = node.position();
       positions[node.id()] = { x: Math.round(pos.x), y: Math.round(pos.y) };
     });
@@ -1446,7 +1668,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 handleGraphSearch('');
-                clearFocus();
                 (e.target as HTMLInputElement).blur();
               }
             }}
@@ -1462,13 +1683,23 @@ export const GraphView: React.FC<GraphViewProps> = ({
           compact={isCompact}
           onChange={(name) => {
             setLayoutName(name);
-            runLayout(name);
+            runUserLayout(name);
           }}
         />
         <div className="w-px h-4 bg-[var(--t-border)] mx-1 shrink-0" aria-hidden />
-        <button type="button" onClick={() => runLayout(layoutName)} className="t-icon-btn" title="Re-run layout  (L)">
+        <button type="button" onClick={() => runUserLayout(layoutName)} className="t-icon-btn" title="Re-run layout  (L)">
           <RotateCcw />
         </button>
+        {!isNarrow && (
+          <>
+            <button type="button" onClick={history.undo} disabled={!history.canUndo} className="t-icon-btn disabled:opacity-35 disabled:pointer-events-none" title="Undo move or layout  (⌘Z / Ctrl+Z)" aria-label="Undo move or layout">
+              <Undo2 />
+            </button>
+            <button type="button" onClick={history.redo} disabled={!history.canRedo} className="t-icon-btn disabled:opacity-35 disabled:pointer-events-none" title="Redo  (⇧⌘Z / Ctrl+Shift+Z)" aria-label="Redo move or layout">
+              <Redo2 />
+            </button>
+          </>
+        )}
         <button type="button" onClick={() => cyRef.current?.fit(undefined, 30)} className="t-icon-btn" title="Fit to view  (F)">
           <Maximize2 />
         </button>
@@ -1487,11 +1718,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
           <Activity />
         </button>
         )}
-        {!isNarrow && (
-        <button type="button" onClick={() => setClusterLeaves(!clusterLeaves)} className="t-icon-btn" data-active={clusterLeaves} title="Collapse leaf entities into collections">
-          <Boxes />
-        </button>
-        )}
         <div className="w-px h-4 bg-[var(--t-border)] mx-1 shrink-0" aria-hidden />
         <button
           type="button"
@@ -1502,10 +1728,36 @@ export const GraphView: React.FC<GraphViewProps> = ({
         >
           <GitFork />
         </button>
+        <button type="button" onClick={toggleFocusOnSelection} className="t-icon-btn" data-active={!!focus} title="Focus mode: only the selected entity and its surroundings  (I)">
+          <Crosshair />
+        </button>
 
         <ToolSep />
 
-        <div className="relative">
+        <GraphGroupMenu
+          open={groupMenuOpen}
+          onToggleOpen={() => setGroupMenuOpen((o) => !o)}
+          showLabel={!isMedium}
+          groupBy={groupBy}
+          onGroupBy={(by) => {
+            setGroupBy(by);
+            setCollapsedGroupIds(new Set());
+          }}
+          groupCount={groups.length}
+          collapsedCount={groups.length - expandedGroups.length}
+          onCollapseAll={() => {
+            setCollapsedGroupIds(new Set(groups.map((g) => g.id)));
+            setTimeout(() => cyRef.current?.fit(undefined, 60));
+          }}
+          onExpandAll={() => {
+            setCollapsedGroupIds(new Set());
+            setTimeout(() => cyRef.current?.fit(undefined, 30));
+          }}
+          clusterLeaves={clusterLeaves}
+          onToggleClusterLeaves={() => setClusterLeaves(!clusterLeaves)}
+        />
+
+        <div className="relative" data-graph-menu>
           <button
             type="button"
             onClick={() => setSelectionMenuOpen(!selectionMenuOpen)}
@@ -1519,6 +1771,11 @@ export const GraphView: React.FC<GraphViewProps> = ({
           </button>
           {selectionMenuOpen && (
             <div className="t-menu absolute top-full mt-1 left-0 z-40 w-52">
+              <button type="button" className="t-menu-item" onClick={() => { setLassoActive(true); setSelectionMenuOpen(false); }}>
+                <Lasso />
+                <span className="flex-1">Lasso</span>
+                <span className="t-kbd !border-0 opacity-70">S</span>
+              </button>
               <button
                 type="button"
                 className="t-menu-item"
@@ -1544,6 +1801,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
                 <CircleDot />
                 <span className="flex-1">Shortest path between 2</span>
               </button>
+              <button type="button" className="t-menu-item" onClick={() => { hideSelected(); setSelectionMenuOpen(false); }}>
+                <EyeOff />
+                <span className="flex-1">Hide selected</span>
+              </button>
               <div className="t-menu-sep" />
               <button
                 type="button"
@@ -1561,7 +1822,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
           )}
         </div>
 
-        <div className="relative">
+        <div className="relative" data-graph-menu>
           <button
             type="button"
             onClick={() => setFilterPanelOpen(!filterPanelOpen)}
@@ -1607,6 +1868,16 @@ export const GraphView: React.FC<GraphViewProps> = ({
             {visibleCounts.nodes} n · {visibleCounts.edges} e
           </span>
         )}
+        {!isNarrow && (
+          <>
+            <button type="button" onClick={toggleLegend} className="t-icon-btn" data-active={legendOpen} aria-pressed={legendOpen} title="Legend">
+              <ListTree />
+            </button>
+            <button type="button" onClick={toggleMinimap} className="t-icon-btn" data-active={minimapOpen} aria-pressed={minimapOpen} title="Minimap">
+              <MapIcon />
+            </button>
+          </>
+        )}
         {onSavePositions && (
           <button
             type="button"
@@ -1631,6 +1902,15 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
       {/* Canvas area (palette docks inside it) */}
       <div className="relative flex-1 min-h-0">
+      {/* Behind the canvas, which is transparent; its labels float above */}
+      {cyInstance && expandedGroups.length > 0 && (
+        <GraphIslands
+          cy={cyInstance}
+          groups={expandedGroups}
+          onlyIds={focusIds}
+          onCollapse={(id) => setCollapsedGroupIds((prev) => new Set([...prev, id]))}
+        />
+      )}
       <div
         ref={containerRef}
         onMouseLeave={() => setHoveredEdge(null)}
@@ -1639,8 +1919,36 @@ export const GraphView: React.FC<GraphViewProps> = ({
           e.dataTransfer.dropEffect = 'copy';
         }}
         onDrop={handleCanvasDrop}
-        className={`w-full h-full ${(isConnectKeyPressed || isConnectModeActive) ? 'cursor-crosshair' : ''}`}
+        className={`relative z-[1] w-full h-full ${(isConnectKeyPressed || isConnectModeActive) ? 'cursor-crosshair' : ''}`}
       />
+
+      {lassoActive && <LassoOverlay onSelect={handleLasso} onCancel={() => setLassoActive(false)} />}
+      {focus && focusIds && (
+        <GraphFocusBar
+          name={focusName}
+          depth={focus.depth}
+          shown={focusIds.size}
+          total={visibleCounts.nodes}
+          onDepthChange={(depth) => setFocus({ id: focus.id, depth })}
+          onExit={() => setFocus(null)}
+        />
+      )}
+      {legendOpen && !isNarrow && (
+        <GraphLegend
+          palette={palette}
+          typeCounts={typeCounts}
+          selectedEntityTypes={selectedEntityTypes}
+          onToggleType={toggleEntityType}
+          statuses={usedStatuses}
+          showNotes={showNotesOnGraph && !!projectData.notes?.length}
+          showCollections={clusterLeaves || collapsedGroupIds.size > 0}
+          onClose={toggleLegend}
+          className={isPaletteOpen ? 'left-[196px]' : 'left-2'}
+        />
+      )}
+      {minimapOpen && !isNarrow && cyInstance && visibleCounts.nodes > 0 && (
+        <GraphMinimap cy={cyInstance} palette={palette} onlyIds={focusIds} />
+      )}
 
       {/* Maltego Entity Palette */}
       <EntityPalette
@@ -1681,9 +1989,9 @@ export const GraphView: React.FC<GraphViewProps> = ({
       {/* Edge hover: evidence trail of the relationship (issue #2) */}
       {hoveredEdge && !hoveredNode && !contextMenu.visible && <EdgeHoverCard hover={hoveredEdge} projectData={projectData} />}
 
-      {/* Transient feedback, bottom-left of the canvas */}
+      {/* Transient feedback, bottom centre (the legend and minimap use the corners) */}
       {toastMessage && (
-        <div className="absolute bottom-[30px] left-2 z-30 px-2 h-[22px] flex items-center bg-[var(--t-raised)] border border-[var(--t-border)] rounded-[3px] text-[11.5px] text-zinc-300 pointer-events-none">
+        <div className="absolute bottom-[34px] left-1/2 -translate-x-1/2 z-30 px-2 h-[22px] flex items-center bg-[var(--t-raised)] border border-[var(--t-border)] rounded-[3px] text-[11.5px] text-zinc-300 pointer-events-none">
           {toastMessage}
         </div>
       )}
@@ -1695,22 +2003,23 @@ export const GraphView: React.FC<GraphViewProps> = ({
           projectData={projectData}
           layoutName={layoutName}
           hiddenCount={hiddenNodeIds.size}
-          isFocused={!!focusedNodeId}
+          isFocused={!!focus}
           onClose={() => setContextMenu((prev) => ({ ...prev, visible: false }))}
           showToast={showToast}
           onCreateEntity={onCreateEntity}
           onFit={() => cyRef.current?.fit(undefined, 40)}
-          onRunLayout={() => runLayout(layoutName)}
+          onRunLayout={() => runUserLayout(layoutName)}
           onSavePositions={onSavePositions ? handleSavePositions : undefined}
           onUnhideAll={() => setHiddenNodeIds(new Set())}
-          onClearFocus={clearFocus}
+          onClearFocus={() => setFocus(null)}
           onOpenEntity={onOpenEntity}
           onOpenNote={onOpenNote}
           onDeleteEntity={onDeleteEntity}
           onDeleteNote={onDeleteNote}
           onCreateRelationshipFromEntity={onCreateRelationshipFromEntity}
           onRunTransform={transforms.run}
-          onFocusNeighborhood={focusNodeNeighborhood}
+          onFocusNeighborhood={focusOn}
+          onExpandGroup={expandGroup}
           onSelectNeighbors={selectNeighbors}
           onSelectByType={selectByType}
           onHideNode={(id) => setHiddenNodeIds((prev) => new Set([...prev, id]))}

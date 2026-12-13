@@ -249,7 +249,12 @@ export function buildGraphStyle(P: GraphPalette): cytoscape.StylesheetJson {
     selector: 'edge.dimmed',
     style: { 'opacity': 0.12 },
   },
-  // Focus / search fading (stronger)
+  // Focus mode: everything outside the chosen surroundings
+  {
+    selector: '.out-of-focus',
+    style: { 'display': 'none' },
+  },
+  // Search fading (stronger)
   {
     selector: '.faded',
     style: { 'opacity': 0.08, 'text-opacity': 0 },
