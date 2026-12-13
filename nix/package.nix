@@ -26,7 +26,7 @@ buildNpmPackage {
 
   # After any change to package-lock.json: set this to lib.fakeHash, run
   # `nix build`, and paste the hash Nix reports (see docs/NIX.md).
-  npmDepsHash = "sha256-mauCh3uPwhSMALoFq35/W5zNjfgF/jnxgUD0f/OScT8=";
+  npmDepsHash = "sha256-GuWrbeEvz5o7gZpebxnhee6MgBgVgSAWHLRMLN1QZuk=";
 
   env = {
     ELECTRON_SKIP_BINARY_DOWNLOAD = "1";

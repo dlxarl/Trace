@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { fileManagerName } from '@/utils/fileManager';
 import {
   Entity,
   EntityType,
@@ -103,7 +104,7 @@ export function App() {
   const [leftSidebarOpen, setLeftSidebarOpen] = useState<boolean>(true);
   const [rightSidebarOpen, setRightSidebarOpen] = useState<boolean>(true);
 
-  const { isElectron, isMac, isWin, isFullScreen } = usePlatform();
+  const { platform, isElectron, isMac, isWin, isFullScreen } = usePlatform();
 
   const { leftWidth: effectiveLeftWidth, rightWidth: effectiveRightWidth, handleLeftResize, handleRightResize } = usePanelWidths();
 
@@ -509,7 +510,7 @@ export function App() {
     try {
       const opened = await storage.openInExplorer(targetId);
       if (opened) {
-        showToast(storage.isDesktop() ? 'Opening in Finder...' : 'Downloaded project archive (.zip)');
+        showToast(storage.isDesktop() ? `Opening ${fileManagerName(platform)}…` : 'Downloaded project archive (.zip)');
       }
     } catch (e) {
       console.error('Failed to open folder:', e);
@@ -684,7 +685,7 @@ export function App() {
       }
       // ? or Cmd/Ctrl + /: Open Shortcuts
       if (
-        (e.key === '?' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) ||
+        (e.key === '?' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLElement && e.target.isContentEditable))) ||
         ((e.metaKey || e.ctrlKey) && e.key === '/')
       ) {
         e.preventDefault();
@@ -1583,17 +1584,19 @@ export function App() {
 
       {projectData && activeProjectId && (
         <Scratchpad
-          projectId={activeProjectId}
+          // The loaded case, not the one being opened: text is always saved where it was typed.
+          projectId={projectData.project.id}
           notes={projectData.notes}
           onSave={async (text) => {
+            const caseId = projectData.project.id;
             const now = new Date().toISOString();
             const existing = projectData.notes.find((n) => n.id === SCRATCH_ID);
             const note: Note = existing
               ? { ...existing, markdownBody: text, updated_at: now }
               : { id: SCRATCH_ID, type: 'note', title: 'Scratchpad', tags: ['scratchpad'], created_at: now, updated_at: now, markdownBody: text };
-            await storage.saveNote(activeProjectId, note);
+            await storage.saveNote(caseId, note);
             // Keep the loaded case in step without a full reload (the editor is mid-typing).
-            setProjectData((prev) => (prev ? { ...prev, notes: [...prev.notes.filter((n) => n.id !== SCRATCH_ID), note] } : prev));
+            setProjectData((prev) => (prev?.project.id === caseId ? { ...prev, notes: [...prev.notes.filter((n) => n.id !== SCRATCH_ID), note] } : prev));
             markSaved();
           }}
           onExtract={(text) => {
@@ -1606,6 +1609,11 @@ export function App() {
             setImportDataOpen(true);
           }}
           onOpenAsNote={() => openTab('note', SCRATCH_ID, 'Scratchpad')}
+          onOpenWikilink={(target) => {
+            const entity = projectData.entities.find((e) => e.id === target || e.name.toLowerCase() === target.toLowerCase());
+            if (entity) openEntityTab(entity.id);
+            else showToast(`No entity called “${target}” in this case`);
+          }}
         />
       )}
 

@@ -52,6 +52,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
         { keys: ['Click'], description: 'Open in preview tab (replaced on next click if unedited)' },
         { keys: ['Double-Click'], description: 'Pin tab permanently' },
         { keys: ['Right-Click'], description: 'Tab context menu (Pin, Close, Close Others)' },
+        { keys: [modKey, 'Shift', 'F'], description: 'Scratchpad: full screen and back (while typing in it)' },
         { keys: ['Esc'], description: 'Close modals, autocomplete or context menus' },
       ],
     },

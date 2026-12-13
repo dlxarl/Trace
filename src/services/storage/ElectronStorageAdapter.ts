@@ -35,6 +35,8 @@ declare global {
   interface Window {
     electronAPI?: {
       isDesktop: boolean;
+      /** Node's platform name: darwin, win32, linux… */
+      platform?: string;
       /** Tells the desktop shell the chosen appearance (window background, title bar, native dialogs). */
       setTheme?: (mode: 'system' | 'light' | 'dark') => Promise<'light' | 'dark'>;
       pickImport?: (mode: 'any' | 'zip' | 'folder') => Promise<
