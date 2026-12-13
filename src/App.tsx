@@ -25,6 +25,9 @@ import { LeftSidebar } from '@/components/layout/LeftSidebar';
 import { RightSidebar } from '@/components/layout/RightSidebar';
 import { TabBar } from '@/components/layout/TabBar';
 import { InvestigationSwitcher } from '@/components/layout/InvestigationSwitcher';
+import { CaseLoadingPanel, CaseProblemPanel, LoadingDetails } from '@/components/layout/CaseLoading';
+import { useCaseLoading, type LoadRun } from '@/hooks/useCaseLoading';
+import { CaseReadError } from '@/services/storage/caseReadError';
 import { StartupScreen } from '@/components/layout/StartupScreen';
 import { WorkspaceStart } from '@/components/layout/WorkspaceStart';
 import { StatusBar } from '@/components/layout/StatusBar';
@@ -99,6 +102,8 @@ export function App() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [initialLoading, setInitialLoading] = useState<boolean>(true);
   const [loadingProgress, setLoadingProgress] = useState<number>(15);
+  const loading = useCaseLoading(storage);
+  const { begin: beginLoading, fail: failLoading, setCaseId: setLoadingCase, refreshCloud } = loading;
 
   // Layout Panels State
   const [leftSidebarOpen, setLeftSidebarOpen] = useState<boolean>(true);
@@ -519,12 +524,28 @@ export function App() {
   };
 
 
+  /** Reads a case and its graph layout. All or nothing: rejects when any file cannot be read. */
+  const readWholeCase = useCallback(
+    async (run: LoadRun, id: string) => {
+      const data = await run.guard(storage.getProject(id));
+      if (!data) return null;
+      const layout = await run.guard(storage.getGraphLayout(id)).catch((err) => {
+        throw err instanceof CaseReadError ? err : new CaseReadError('incomplete', ['graph-layout.json']);
+      });
+      return { data, positions: layout.positions || {} };
+    },
+    [storage],
+  );
+
   // Load Workspace and Projects
   const loadWorkspaceData = useCallback(async () => {
+    const run = beginLoading();
+    let wantedId: string | undefined;
+    refreshCloud();
     try {
       setIsLoading(true);
       setLoadingProgress(20);
-      const ws = await storage.getWorkspace();
+      const ws = await run.guard(storage.getWorkspace());
       setWorkspace(ws);
       if (ws.quickSources && ws.quickSources.length > 0) mergeQuickSources(ws.quickSources);
       setLoadingProgress(40);
@@ -532,7 +553,7 @@ export function App() {
       // Yield thread briefly to keep UI and progress bar completely smooth
       await new Promise((resolve) => setTimeout(resolve, 60));
 
-      let projs = await storage.listProjects();
+      let projs = await run.guard(storage.listProjects());
       const sample = createSampleProject();
       setLoadingProgress(60);
 
@@ -558,7 +579,7 @@ export function App() {
         } catch (e) {
           console.warn('Seeding getting-started error:', e);
         }
-        projs = await storage.listProjects();
+        projs = await run.guard(storage.listProjects());
       }
 
       setProjects(projs);
@@ -567,32 +588,44 @@ export function App() {
 
       let targetProjectId = ws.activeProjectId || sample.project.id;
       if (targetProjectId) {
-        setActiveProjectId(targetProjectId);
-        let data = projs.find((p) => p.id === targetProjectId)?.locked ? null : await storage.getProject(targetProjectId);
-        if (!data) {
+        const read = (id: string) => {
+          wantedId = id;
+          setLoadingCase(id);
+          return readWholeCase(run, id);
+        };
+        let opened = projs.find((p) => p.id === targetProjectId)?.locked ? null : await read(targetProjectId);
+        if (!opened) {
           const firstOpen = projs.find((p) => !p.locked);
           if (firstOpen) {
-            data = await storage.getProject(firstOpen.id);
+            opened = await read(firstOpen.id);
             targetProjectId = firstOpen.id;
-            setActiveProjectId(firstOpen.id);
           }
         }
-        setProjectData(data);
+        if (!run.isCurrent()) return;
+        setActiveProjectId(targetProjectId);
+        setProjectData(opened?.data ?? null);
+        setGraphPositions(opened?.positions ?? {});
         setLoadingProgress(90);
-        const layout = await storage.getGraphLayout(targetProjectId);
-        setGraphPositions(layout.positions || {});
       }
       setLoadingProgress(100);
       await new Promise((resolve) => setTimeout(resolve, 100));
     } catch (err) {
-      console.error('Failed to load workspace:', err);
+      if (!run.isCurrent()) return; // another load took over
+      if (!(err instanceof CaseReadError)) console.error('Failed to load workspace:', err);
+      // Nothing half-read stays on screen, where it could be edited and saved.
+      setProjectData(null);
+      setActiveProjectId(undefined);
+      failLoading(err, wantedId);
     } finally {
-      setIsLoading(false);
-      setTimeout(() => {
-        setInitialLoading(false);
-      }, 250);
+      if (run.isCurrent()) {
+        run.end();
+        setIsLoading(false);
+        setTimeout(() => {
+          setInitialLoading(false);
+        }, 250);
+      }
     }
-  }, [storage]);
+  }, [storage, beginLoading, failLoading, setLoadingCase, refreshCloud, readWholeCase]);
 
   // Change working folder
   const handleChangeWorkingFolder = async () => {
@@ -602,6 +635,9 @@ export function App() {
       if (!selected) return;
       const folderName = selected.split('/').filter(Boolean).pop() || selected;
       showToast(`Switched working folder to ${folderName}`);
+      // The old folder's case must not be edited while the new folder loads: it would be saved there.
+      setProjectData(null);
+      setActiveProjectId(undefined);
       setTabs([
         {
           id: 'graph',
@@ -626,11 +662,14 @@ export function App() {
     const unsubscribe = storage.onStorageChange((event) => {
       const currentId = activeProjectIdRef.current;
       if (currentId) {
-        storage.getProject(currentId).then((data) => {
-          if (data) setProjectData(data);
-        });
+        storage
+          .getProject(currentId)
+          .then((data) => {
+            if (data && activeProjectIdRef.current === currentId) setProjectData(data);
+          })
+          .catch((err) => console.warn('Could not reload the case:', err));
       }
-      storage.listProjects().then(setProjects);
+      storage.listProjects().then(setProjects, (err) => console.warn('Could not list cases:', err));
     });
 
     return () => {
@@ -699,23 +738,38 @@ export function App() {
 
   // Switch Active Project
   const handleSelectProject = async (projectId: string) => {
-    if (projectId === activeProjectId) return;
+    if (projectId === activeProjectId && projectData) {
+      loading.dismiss();
+      return;
+    }
     const target = projects.find((p) => p.id === projectId);
     if (target?.locked) {
       setVaultDialog({ mode: 'unlock', id: target.id, name: target.name });
       return;
     }
+    const run = loading.begin(projectId);
     setIsLoading(true);
-    setActiveProjectId(projectId);
-
-    if (workspace) {
-      await storage.saveWorkspace({ ...workspace, activeProjectId: projectId });
+    let opened: Awaited<ReturnType<typeof readWholeCase>>;
+    try {
+      opened = await readWholeCase(run, projectId);
+      if (!opened) throw new CaseReadError('incomplete', ['project.md']);
+    } catch (err) {
+      if (!run.isCurrent()) return;
+      run.end();
+      setIsLoading(false);
+      loading.fail(err, projectId);
+      return;
     }
-
-    const data = await storage.getProject(projectId);
+    if (!run.isCurrent()) return;
+    run.end();
+    // The open case changes only now: until here every edit still belongs to the previous one.
+    const { data, positions } = opened;
+    setActiveProjectId(projectId);
     setProjectData(data);
-    const layout = await storage.getGraphLayout(projectId);
-    setGraphPositions(layout.positions || {});
+    setGraphPositions(positions);
+    if (workspace) {
+      storage.saveWorkspace({ ...workspace, activeProjectId: projectId }).catch((err) => console.warn('Could not remember the open case:', err));
+    }
 
     // Reset tabs to default for new project
     setTabs([
@@ -726,7 +780,7 @@ export function App() {
     setSelectedEntityId(undefined);
     setSelectedRelationshipId(undefined);
     setIsLoading(false);
-    showToast(`Switched to project: ${data?.project.name}`);
+    showToast(`Switched to project: ${data.project.name}`);
   };
 
   /** Opens a record of the current case in a tab, titled after the record. */
@@ -1144,7 +1198,14 @@ export function App() {
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-obsidian-bg text-obsidian-text font-sans relative">
-      {initialLoading && <StartupScreen progress={loadingProgress} showBuildId={isElectron} />}
+      {initialLoading && (
+        <StartupScreen
+          progress={loading.files?.total ? 60 + (loading.files.done / loading.files.total) * 30 : loadingProgress}
+          showBuildId={isElectron}
+        >
+          {loading.slow && <LoadingDetails cloudService={loading.cloudService} files={loading.files} onCancel={loading.cancel} />}
+        </StartupScreen>
+      )}
 
       {/* Hidden file inputs for importing a case (browser build) */}
       {importInputs}
@@ -1288,7 +1349,29 @@ export function App() {
             </div>
           )}
 
-          {!isLoading && !projectData && (
+          {isLoading && loading.slow && !initialLoading && (
+            <CaseLoadingPanel
+              caseName={projects.find((p) => p.id === loading.caseId)?.name}
+              cloudService={loading.cloudService}
+              files={loading.files}
+              onCancel={loading.cancel}
+            />
+          )}
+
+          {!isLoading && loading.problem && (
+            <CaseProblemPanel
+              problem={loading.problem}
+              caseName={loading.problem.caseId && (projects.find((p) => p.id === loading.problem?.caseId)?.name ?? loading.problem.caseId)}
+              cloudService={loading.cloudService}
+              others={projects.filter((p) => !p.locked && p.id !== loading.problem?.caseId)}
+              openCaseName={projectData?.project.name}
+              onRetry={() => (loading.problem?.caseId ? handleSelectProject(loading.problem.caseId) : loadWorkspaceData())}
+              onOpen={handleSelectProject}
+              onBack={loading.dismiss}
+            />
+          )}
+
+          {!isLoading && !projectData && !loading.problem && (
             <div className="absolute inset-0 z-20 flex flex-col items-center justify-center text-xs text-obsidian-muted gap-3">
               <p>No active investigation project loaded.</p>
               <button
@@ -1622,6 +1705,7 @@ export function App() {
         selectedEntityId={selectedEntityId}
         selectedRelationshipId={selectedRelationshipId}
         isDesktop={storage.isDesktop()}
+        cloudService={loading.cloudService}
         isLoading={isLoading}
         message={toastMessage}
       />

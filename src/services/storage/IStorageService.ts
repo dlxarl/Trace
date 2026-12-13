@@ -23,6 +23,7 @@ export interface IStorageService {
   // Projects
   listProjects(): Promise<ProjectSummary[]>;
   createProject(name: string, description?: string, id?: string): Promise<Project>;
+  /** Rejects with a CaseReadError when some files cannot be read; never returns part of a case. */
   getProject(id: string): Promise<ProjectData | null>;
   saveProject(project: Project): Promise<void>;
   /**
@@ -67,6 +68,11 @@ export interface IStorageService {
   importProjectBundle(bundle: CaseBundle): Promise<ImportedCase>;
   openInExplorer(projectId?: string): Promise<boolean>;
   selectDirectory?(): Promise<string | null>;
+  /** Name of the cloud service that syncs the working folder, or null (desktop only). */
+  getCloudService?(): Promise<string | null>;
+  /** Stops reading cases; getProject then rejects with a CaseReadError. */
+  cancelRead?(): Promise<void>;
+  onReadProgress?(listener: (p: { projectId: string; done: number; total: number }) => void): () => void;
 
   // Events & File Watching
   onStorageChange(listener: (event: StorageChangeEvent) => void): () => void;

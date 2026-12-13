@@ -1,7 +1,7 @@
 import React from 'react';
 
 /** Full-window splash while the workspace and the first case load. */
-export const StartupScreen: React.FC<{ progress: number; showBuildId: boolean }> = ({ progress, showBuildId }) => (
+export const StartupScreen: React.FC<{ progress: number; showBuildId: boolean; children?: React.ReactNode }> = ({ progress, showBuildId, children }) => (
     <div
       className="fixed inset-0 z-[100] bg-[var(--t-bg)] flex flex-col items-center justify-center select-none"
       style={{ WebkitAppRegion: 'drag' as any }}
@@ -17,6 +17,7 @@ export const StartupScreen: React.FC<{ progress: number; showBuildId: boolean }>
             style={{ width: `${Math.min(100, Math.max(8, progress))}%` }}
           />
         </div>
+        {children}
         {showBuildId && (
           <div className="text-[10px] font-mono text-zinc-600 truncate select-text" title={`Build ID (UTC time – commit)\n${__BUILD_ID__}`}>
             build {__BUILD_ID__}

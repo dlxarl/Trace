@@ -29,6 +29,7 @@ import {
   serializeRelationshipFile,
   serializeSourceFile,
 } from '../markdownParser';
+import { CaseReadError } from './caseReadError';
 import { sqliteIndexService } from '../sqliteIndex';
 
 declare global {
@@ -55,7 +56,10 @@ declare global {
         relationships: { id: string; raw: string }[];
         sources: { id: string; raw: string }[];
         notes: { id: string; raw: string }[];
-      } | null>;
+      } | { problem: 'cancelled' | 'incomplete'; files?: string[] } | null>;
+      cancelRead?: () => Promise<void>;
+      getCloudService?: () => Promise<string | null>;
+      onReadProgress?: (callback: (p: { projectId: string; done: number; total: number }) => void) => () => void;
       saveProject: (raw: string) => Promise<void>;
       deleteProject: (id: string, mode?: 'delete' | 'keep' | 'trash') => Promise<{ movedTo?: string } | void>;
       getStorageUsage?: () => Promise<StorageUsage>;
@@ -197,6 +201,18 @@ export class ElectronStorageAdapter implements IStorageService {
     return {};
   }
 
+  async getCloudService(): Promise<string | null> {
+    return (await this.api.getCloudService?.()) ?? null;
+  }
+
+  async cancelRead(): Promise<void> {
+    await this.api.cancelRead?.();
+  }
+
+  onReadProgress(listener: (p: { projectId: string; done: number; total: number }) => void): () => void {
+    return this.api.onReadProgress?.(listener) ?? (() => {});
+  }
+
   async listProjects(): Promise<ProjectSummary[]> {
     return this.api.listProjects();
   }
@@ -207,6 +223,7 @@ export class ElectronStorageAdapter implements IStorageService {
 
   async getProject(id: string): Promise<ProjectData | null> {
     const rawData = await this.api.getProject(id);
+    if (rawData && 'problem' in rawData) throw new CaseReadError(rawData.problem, rawData.files);
     if (!rawData || !rawData.projectRaw) return null;
 
     const project = parseProjectFile(rawData.projectRaw, id);

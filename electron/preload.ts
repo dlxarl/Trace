@@ -11,6 +11,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   createProject: (name: string, description?: string, id?: string) =>
     ipcRenderer.invoke('projects:create', { name, description, id }),
   getProject: (id: string) => ipcRenderer.invoke('projects:get', id),
+  cancelRead: () => ipcRenderer.invoke('projects:cancelRead'),
+  getCloudService: () => ipcRenderer.invoke('storage:cloud'),
+  onReadProgress: (callback: (p: { projectId: string; done: number; total: number }) => void) => {
+    const handler = (_: any, p: any) => callback(p);
+    ipcRenderer.on('storage:readProgress', handler);
+    return () => {
+      ipcRenderer.removeListener('storage:readProgress', handler);
+    };
+  },
   saveProject: (raw: string) => ipcRenderer.invoke('projects:save', raw),
   deleteProject: (id: string, mode?: 'delete' | 'keep' | 'trash') => ipcRenderer.invoke('projects:delete', id, mode),
   getStorageUsage: () => ipcRenderer.invoke('storage:usage'),

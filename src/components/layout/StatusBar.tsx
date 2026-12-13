@@ -9,6 +9,8 @@ interface StatusBarProps {
   selectedEntityId?: string;
   selectedRelationshipId?: string;
   isDesktop: boolean;
+  /** Service that syncs the working folder, e.g. “iCloud”. */
+  cloudService: string | null;
   isLoading: boolean;
   message?: string | null;
 }
@@ -19,6 +21,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   selectedEntityId,
   selectedRelationshipId,
   isDesktop,
+  cloudService,
   isLoading,
   message,
 }) => {
@@ -70,7 +73,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           {save.text}
         </span>
       </Cell>
-      <Cell title="Where cases are stored">{isDesktop ? 'on this computer' : 'browser storage'}</Cell>
+      <Cell title="Where cases are stored">{!isDesktop ? 'browser storage' : cloudService ? `cloud (${cloudService})` : 'on this computer'}</Cell>
       <Cell>v{__APP_VERSION__}</Cell>
     </footer>
   );
