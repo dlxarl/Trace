@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { showInFileManager } from '@/utils/fileManager';
 import {
   X,
   Folder,
@@ -193,7 +194,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {onOpenInExplorer && (
                   <button type="button" onClick={() => onOpenInExplorer(activeProjectId)} className="t-btn">
                     <FolderOpen className="w-3.5 h-3.5 opacity-70" />
-                    {isDesktop ? 'Show in Finder' : 'Download project files'}
+                    {isDesktop ? showInFileManager() : 'Download project files'}
                   </button>
                 )}
               </div>

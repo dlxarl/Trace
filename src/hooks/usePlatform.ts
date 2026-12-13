@@ -1,18 +1,9 @@
 /** Operating system, desktop vs browser build, and the window's full-screen state. */
 import { useEffect, useState } from 'react';
+import { currentPlatform } from '@/utils/fileManager';
 
 export function usePlatform() {
-  const [platform] = useState<string>(() => {
-    if (typeof window !== 'undefined' && (window as any).electronAPI?.platform) {
-      return (window as any).electronAPI.platform;
-    }
-    if (typeof navigator !== 'undefined') {
-      if (/Mac/i.test(navigator.userAgent)) return 'darwin';
-      if (/Win/i.test(navigator.userAgent)) return 'win32';
-      if (/Linux/i.test(navigator.userAgent)) return 'linux';
-    }
-    return 'darwin';
-  });
+  const [platform] = useState<string>(currentPlatform);
 
   const [isFullScreen, setIsFullScreen] = useState<boolean>(false);
 

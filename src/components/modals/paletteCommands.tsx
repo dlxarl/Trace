@@ -1,4 +1,5 @@
 import React from 'react';
+import { showInFileManager } from '@/utils/fileManager';
 import {
   Network,
   Compass,
@@ -100,7 +101,7 @@ export function buildPaletteCommands(c: PaletteContext): PaletteCommand[] {
   add({ id: 'history', section: 'Case', title: 'History & backups…', keywords: 'undo restore version snapshot backup recover rollback', icon: I(History), run: c.history }, p && c.isDesktop);
   add({ id: 'lock', section: 'Case', title: 'Lock and encrypt this case…', keywords: 'password passphrase encrypt protect secure vault', icon: I(Lock), run: c.lockCase }, p && c.isDesktop);
   add({ id: 'reindex', section: 'Case', title: 'Rebuild search index', keywords: 'reindex fix search', icon: I(RefreshCw), run: c.rebuildIndex }, p);
-  add({ id: 'reveal', section: 'Case', title: c.isDesktop ? 'Reveal case folder' : 'Download case files', keywords: 'finder explorer open folder', icon: I(FolderOpen), run: c.revealFolder }, p);
+  add({ id: 'reveal', section: 'Case', title: c.isDesktop ? showInFileManager() : 'Download case files', keywords: 'reveal finder explorer open case folder', icon: I(FolderOpen), run: c.revealFolder }, p);
 
   add({ id: 'settings', section: 'App', title: 'Settings', keywords: 'preferences storage updates changelog appearance', shortcut: `${c.mod},`, icon: I(Settings), run: c.settings });
   add({ id: 'shortcuts', section: 'App', title: 'Keyboard shortcuts', keywords: 'keys help cheatsheet', shortcut: '?', icon: I(Keyboard), run: c.shortcuts });

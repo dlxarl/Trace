@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { showInFileManager } from '@/utils/fileManager';
 import { Check, ChevronDown, Folder, FolderOpen, Lock, Plus, Upload } from 'lucide-react';
 import type { ProjectSummary } from '@/types';
 
@@ -55,9 +56,9 @@ export const InvestigationSwitcher: React.FC<InvestigationSwitcherProps> = ({
         }`}
         title={currentProject?.name}
       >
-        <span className="t-label !text-[9.5px] shrink-0">Case</span>
-        <span className="font-medium text-zinc-100 truncate">
-          {currentProject ? currentProject.name : 'Select investigation'}
+        <span className="flex items-baseline gap-1.5 min-w-0">
+          <span className="t-label !text-[9.5px] shrink-0">Case</span>
+          <span className="font-medium text-zinc-100 truncate">{currentProject ? currentProject.name : 'Select investigation'}</span>
         </span>
         <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
       </button>
@@ -169,7 +170,7 @@ export const InvestigationSwitcher: React.FC<InvestigationSwitcherProps> = ({
             className="t-menu-item"
           >
             <FolderOpen />
-            <span>{isDesktop ? 'Reveal in Finder' : 'Download project files'}</span>
+            <span>{isDesktop ? showInFileManager() : 'Download project files'}</span>
           </button>
         </div>
       )}

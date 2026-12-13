@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { showInFileManager } from '@/utils/fileManager';
 import { EditorLayout, Field, FieldGrid, FormSection } from '@/components/common/EditorForm';
 import { useEditorDraft } from '@/hooks/useEditorDraft';
 import {
@@ -292,7 +293,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
                         <ShieldCheck className="w-3 h-3 opacity-70" />
                         Verify
                       </button>
-                      <button type="button" className="t-icon-btn !w-6 !h-6" onClick={() => evidenceApi.open(projectId, draft.id, c.id)} title="Show files in folder">
+                      <button type="button" className="t-icon-btn !w-6 !h-6" onClick={() => evidenceApi.open(projectId, draft.id, c.id)} title={showInFileManager()} aria-label={showInFileManager()}>
                         <FolderOpen />
                       </button>
                     </>
