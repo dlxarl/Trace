@@ -57,6 +57,7 @@ import { ExtractTextModal } from '@/components/modals/ExtractTextModal';
 import { HistoryModal } from '@/components/modals/HistoryModal';
 import { applyMerge, planMerge } from '@/services/merge/mergeEntities';
 import { ToolsView } from '@/features/tools/ToolsView';
+import type { ToolId } from '@/services/tools/catalog';
 import { Scratchpad, SCRATCH_ID } from '@/components/common/Scratchpad';
 import { extractIndicators } from '@/services/extract/extractIndicators';
 import { RecordsView } from '@/features/records/RecordsView';
@@ -149,6 +150,8 @@ export function App() {
   const [tourOpen, setTourOpen] = useState(false);
   const [vaultDialog, setVaultDialog] = useState<{ mode: 'lock' | 'unlock'; id: string; name: string } | null>(null);
   const prefs = usePreferences();
+  /** Tool to show in the Tools tab, set by the inspector's Run menu. */
+  const [toolRequest, setToolRequest] = useState<{ toolId: ToolId; at: number } | undefined>(undefined);
   const [mergeEntityId, setMergeEntityId] = useState<string | null>(null);
   const [mergePreselect, setMergePreselect] = useState<string[]>([]);
 
@@ -830,6 +833,35 @@ export function App() {
     if (!opts?.auto) showToast(`Relationship "${rel.type}" saved`);
   };
 
+  /**
+   * Saves a change made in the inspector. The case in memory is updated first, so
+   * a second edit made right away builds on this one.
+   */
+  const handleInspectorSaveEntity = async (entity: Entity) => {
+    if (!activeProjectId) return;
+    const updated = { ...entity, updated_at: new Date().toISOString() };
+    setProjectData((prev) => (prev ? { ...prev, entities: prev.entities.map((e) => (e.id === updated.id ? updated : e)) } : prev));
+    await saveFromInspector(activeProjectId, () => storage.saveEntity(activeProjectId, updated));
+  };
+
+  const handleInspectorSaveRelationship = async (rel: Relationship) => {
+    if (!activeProjectId) return;
+    setProjectData((prev) => (prev ? { ...prev, relationships: prev.relationships.map((r) => (r.id === rel.id ? rel : r)) } : prev));
+    await saveFromInspector(activeProjectId, () => storage.saveRelationship(activeProjectId, rel));
+  };
+
+  const saveFromInspector = async (projectId: string, save: () => Promise<unknown>) => {
+    try {
+      await save();
+      markSaved();
+    } catch (err) {
+      console.error('Inspector save failed:', err);
+      showToast('Could not save the change');
+      // Show what is really stored.
+      setProjectData(await storage.getProject(projectId));
+    }
+  };
+
   // Inspector shortcuts ------------------------------------------------------
   /** New note that mentions the entity, so it shows up under the entity's Notes. */
   const handleAddNoteForEntity = async (entityId: string) => {
@@ -1477,6 +1509,7 @@ export function App() {
                 <ToolsView
                   projectData={projectData}
                   selectedEntityId={selectedEntityId}
+                  request={toolRequest}
                   onReviewBatch={(batch) => {
                     setImportBatch(batch);
                     setImportDataOpen(true);
@@ -1532,6 +1565,14 @@ export function App() {
           onAddNoteForEntity={handleAddNoteForEntity}
           onAddEvidence={handleAddEvidence}
           onRunTransform={handleRunTransformFromSidebar}
+          onSaveEntity={handleInspectorSaveEntity}
+          onSaveRelationship={handleInspectorSaveRelationship}
+          onMergeEntity={(id) => setMergeEntityId(id)}
+          onOpenTool={(entityId, toolId) => {
+            selectEntity(entityId);
+            setToolRequest({ toolId, at: Date.now() });
+            openTab('tools', undefined, 'Tools');
+          }}
           activeRunningTransformId={activeRunningTransformId}
           width={effectiveRightWidth}
           onResize={handleRightResize}

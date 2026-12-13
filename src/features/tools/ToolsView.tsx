@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { Entity, ProjectData } from '@/types';
 import { EntityIcon, getEntityTypeColor } from '@/components/common/EntityIcon';
-import { TOOL_CATALOG, normaliseToolInput, type ToolSpec } from '@/services/tools/catalog';
+import { TOOL_CATALOG, normaliseToolInput, type ToolId, type ToolSpec } from '@/services/tools/catalog';
 import { CodeBlock } from '@/components/common/CodeBlock';
 import { toolOutputToBatch } from '@/services/tools/parsers';
 import type { ImportBatch } from '@/services/import/types';
@@ -23,6 +23,8 @@ import { Select } from '@/components/common/Select';
 interface ToolsViewProps {
   projectData: ProjectData | null;
   selectedEntityId?: string | null;
+  /** Show this tool with the selected entity filled in; `at` makes each request distinct. */
+  request?: { toolId: ToolId; at: number };
   /** Hand a parsed run result to the import review dialog. */
   onReviewBatch: (batch: ImportBatch) => void;
 }
@@ -40,12 +42,12 @@ const MAX_LOG = 600;
  * plus the read-only MCP server switch. Tool output never goes straight into
  * the case — it is turned into an import batch and reviewed first.
  */
-export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntityId, onReviewBatch }) => {
+export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntityId, request, onReviewBatch }) => {
   const api = window.electronAPI?.tools;
   const mcpApi = window.electronAPI?.mcp;
   const [status, setStatus] = useState<Status | null>(null);
   const [mcp, setMcp] = useState<McpStatus | null>(null);
-  const [sel, setSel] = useState<Selection>({ kind: 'tool', id: TOOL_CATALOG[0].id });
+  const [sel, setSel] = useState<Selection>({ kind: 'tool', id: request?.toolId ?? TOOL_CATALOG[0].id });
   const [logs, setLogs] = useState<Record<string, LogLine[]>>({});
   const [busy, setBusy] = useState<Record<string, 'install' | 'uninstall' | 'run'>>({});
   const [runIds, setRunIds] = useState<Record<string, string>>({});
@@ -71,6 +73,10 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (request) setSel({ kind: 'tool', id: request.toolId });
+  }, [request]);
 
   const installed = (id: string) => status?.tools.find((t) => t.id === id);
 
@@ -249,7 +255,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
           ) : (
             spec && (
               <ToolPanel
-                key={spec.id}
+                key={`${spec.id}:${request?.at ?? ''}`}
                 spec={spec}
                 desktop={!!api}
                 pythonFound={status?.python.found ?? true}

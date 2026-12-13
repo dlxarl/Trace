@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { useAutosave } from '@/hooks/useAutosave';
-import { SaveBadge } from '@/components/common/SaveBadge';
+import React, { useState } from 'react';
+import { EditorLayout, Field, FieldGrid, FormSection } from '@/components/common/EditorForm';
+import { useEditorDraft } from '@/hooks/useEditorDraft';
 import {
   ProjectData,
   Source,
@@ -19,13 +19,7 @@ import { MarkdownEditor } from '@/components/common/MarkdownEditor';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { isSafeUrl } from '@/utils/url';
 import {
-  Save,
-  Trash2,
-  Globe,
   ExternalLink,
-  Calendar,
-  FileText,
-  Link,
   ShieldCheck,
   Bookmark,
   Camera,
@@ -60,36 +54,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
   isQuickPinned,
   onToggleQuickPin,
 }) => {
-  const [draft, setDraft] = useState<Source>({ ...source });
-  const [isDirty, setIsDirty] = useState<boolean>(false);
-
-  const dirtyRef = useRef(false);
-  dirtyRef.current = isDirty;
-  const autoRef = useRef(false);
-  const draftIdRef = useRef(source.id);
-  useEffect(() => {
-    // A save that completes while you keep typing must not overwrite the newer text.
-    if (dirtyRef.current && draftIdRef.current === source.id) return;
-    draftIdRef.current = source.id;
-    setDraft({ ...source });
-    setIsDirty(false);
-  }, [source]);
-
-  const updateDraft = (updates: Partial<Source>) => {
-    setDraft((prev) => ({ ...prev, ...updates }));
-    setIsDirty(true);
-  };
-
-  const handleSave = () => {
-    onSave(draft, { auto: autoRef.current });
-    setIsDirty(false);
-  };
-
-  useAutosave(isDirty, draft, () => {
-    autoRef.current = true;
-    handleSave();
-    autoRef.current = false;
-  });
+  const { draft, isDirty, canSave, update, save, commit } = useEditorDraft(source, { onSave });
 
   // ── Evidence: preserved copies, verification, archive lookup ──────────────
   const evidenceApi = typeof window !== 'undefined' ? window.electronAPI?.evidence : undefined;
@@ -99,14 +64,6 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
   const [waybackBusy, setWaybackBusy] = useState(false);
   const captures = draft.captures ?? [];
   const canCapture = !!evidenceApi && !!projectId && !!draft.url && /^https?:\/\//i.test(draft.url.trim());
-
-  /** Saving right away keeps the record of a capture even if the tab is closed. */
-  const saveWith = (updates: Partial<Source>) => {
-    const next = { ...draft, ...updates };
-    setDraft(next);
-    onSave(next);
-    setIsDirty(false);
-  };
 
   const handleCapture = async () => {
     if (!evidenceApi || !projectId || !draft.url || capturing) return;
@@ -118,7 +75,8 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
       setEvidenceMsg({ tone: 'error', text: r.error });
       return;
     }
-    saveWith({ captures: [r.capture, ...captures], accessed_at: r.capture.captured_at });
+    // Saving right away keeps the record of a capture even if the tab is closed.
+    commit({ captures: [r.capture, ...captures], accessed_at: r.capture.captured_at });
     setEvidenceMsg(
       r.warnings.length
         ? { tone: 'warn', text: `Captured with warnings: ${r.warnings.join(' ')}` }
@@ -140,7 +98,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
     try {
       const snap = await findWaybackSnapshot(draft.url.trim());
       if (snap) {
-        updateDraft({ archive_url: snap.url });
+        update({ archive_url: snap.url });
         setEvidenceMsg({ tone: 'ok', text: `Found a Wayback Machine snapshot${snap.timestamp ? ` from ${snap.timestamp.slice(0, 10)}` : ''}. Save the source to keep the link.` });
       } else {
         setEvidenceMsg({ tone: 'warn', text: 'The Wayback Machine has no snapshot of this URL yet. Use “Save page now” to request one.' });
@@ -152,195 +110,96 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
     }
   };
 
+  const entityName = (id: string) => projectData.entities.find((e) => e.id === id)?.name ?? id;
+
   // Find relationships that cite this source
   const citingRelationships = projectData.relationships.filter((r) =>
     r.evidence.includes(source.id)
   );
 
   return (
-    <div className="h-full flex flex-col bg-[var(--t-bg)] overflow-y-auto">
-      {/* Header */}
-      <div className="sticky top-0 z-20 h-[40px] shrink-0 flex items-center justify-between pl-4 pr-2 bg-[var(--t-panel)] border-b border-[var(--t-border)]">
-        <div className="flex items-center space-x-3">
-          <div className="hidden">
-            <Globe className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center space-x-2">
-              <span className="font-mono text-[10.5px] text-zinc-600">{draft.id}</span>
-              <span className="text-xs text-emerald-400 font-mono">[{draft.source_type}]</span>
-              {admiraltyCode(draft) && (
-                <span className="t-kbd !text-[10px]" title="Admiralty rating: source reliability + information credibility">
-                  {admiraltyCode(draft)}
-                </span>
-              )}
-              <SaveBadge dirty={isDirty} />
-            </div>
-            <h1 className="text-[13.5px] font-semibold text-zinc-50 leading-tight">{draft.title}</h1>
-          </div>
-        </div>
-
-        <div className="flex items-center space-x-2">
-          {onToggleQuickPin && (
-            <button
-              type="button"
-              onClick={onToggleQuickPin}
-              className={`px-2.5 py-1.5 flex items-center space-x-1.5 text-xs rounded-md font-medium transition-colors border ${
-                isQuickPinned
-                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30'
-                  : 'bg-[var(--t-raised)] text-obsidian-dim hover:text-white hover:bg-white/5 border-obsidian-border'
-              }`}
-              title={isQuickPinned ? 'Remove from Global Quick Access' : 'Pin to Global Quick Access'}
-            >
-              <Bookmark className={`w-3.5 h-3.5 ${isQuickPinned ? 'fill-current text-zinc-200' : ''}`} />
-              <span>{isQuickPinned ? 'In Quick Access' : 'Quick Access'}</span>
-            </button>
-          )}
-
-          {draft.url && isSafeUrl(draft.url) && (
-            <a
-              href={draft.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="t-icon-btn"
-              title="Open URL in Browser"
-            >
-              <ExternalLink className="w-4 h-4" />
-            </a>
-          )}
-
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={!isDirty}
-            className={`t-btn ${
-              isDirty
-                ? 't-btn-primary'
-                : 'opacity-50 cursor-not-allowed'
-            }`}
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>Save Source</span>
+    <EditorLayout
+      id={draft.id}
+      title={draft.title}
+      dirty={isDirty}
+      canSave={canSave}
+      onSave={save}
+      onDelete={() => onDelete(draft.id)}
+      deleteLabel="Delete source"
+      meta={
+        admiraltyCode(draft) && (
+          <span className="t-kbd !text-[10px]" title="Admiralty rating: source reliability + information credibility">
+            {admiraltyCode(draft)}
+          </span>
+        )
+      }
+      actions={
+        onToggleQuickPin && (
+          <button type="button" onClick={onToggleQuickPin} className="t-btn" aria-pressed={!!isQuickPinned} title={isQuickPinned ? 'Remove from Quick Access' : 'Pin to Quick Access'}>
+            <Bookmark className={`w-3.5 h-3.5 ${isQuickPinned ? 'fill-current' : 'opacity-70'}`} />
+            <span>{isQuickPinned ? 'In Quick Access' : 'Quick Access'}</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => onDelete(draft.id)}
-            className="t-icon-btn hover:!text-rose-400"
-            title="Delete Source"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Body */}
-      <div className="px-6 py-4 max-w-[980px] w-full space-y-5">
-        {/* Source Metadata Card */}
-        <div className="border-t border-[var(--t-border)] pt-3 space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-[11px] text-zinc-500 mb-1">
-                Source Title *
-              </label>
-              <input
-                type="text"
-                value={draft.title}
-                onChange={(e) => updateDraft({ title: e.target.value })}
-                className="t-input"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-zinc-500 mb-1">
-                Source Type *
-              </label>
-              <Select
-                value={draft.source_type}
-                onChange={(e) => updateDraft({ source_type: e.target.value as SourceType })}
-                className="t-input"
-              >
-                {SOURCE_TYPES.map((st) => (
-                  <option key={st.type} value={st.type} className="bg-[var(--t-raised)]">
-                    {st.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-[11px] text-zinc-500 mb-1">
-                URL / Archive Link
-              </label>
-              <div className="flex items-center space-x-1">
-                <input
-                  type="text"
-                  value={draft.url || ''}
-                  onChange={(e) => updateDraft({ url: e.target.value })}
-                  placeholder="https://..."
-                  className="t-input flex-1"
-                />
-                {draft.url && (
-                  <a
-                    href={draft.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="t-btn !px-1.5 shrink-0"
-                  >
+        )
+      }
+    >
+      <FormSection title="Details">
+        <FieldGrid>
+          <Field label="Title" required>
+            <input type="text" value={draft.title} onChange={(e) => update({ title: e.target.value })} className="t-input" />
+          </Field>
+          <Field label="Type" required>
+            <Select value={draft.source_type} onChange={(e) => update({ source_type: e.target.value as SourceType })} className="t-input">
+              {SOURCE_TYPES.map((st) => (
+                <option key={st.type} value={st.type}>
+                  {st.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="URL">
+            {(id) => (
+              <div className="flex items-center gap-1.5">
+                <input id={id} type="text" value={draft.url || ''} onChange={(e) => update({ url: e.target.value })} placeholder="https://…" className="t-input flex-1" />
+                {draft.url && isSafeUrl(draft.url) && (
+                  <a href={draft.url} target="_blank" rel="noopener noreferrer" className="t-btn !px-1.5 shrink-0" title="Open URL in browser" aria-label="Open URL in browser">
                     <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 )}
               </div>
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-zinc-500 mb-1">
-                Accessed / Archived At
-              </label>
-              <input
-                type="text"
-                value={draft.accessed_at}
-                onChange={(e) => updateDraft({ accessed_at: e.target.value })}
-                className="t-input font-mono"
-              />
-            </div>
-          </div>
-          {/* Admiralty rating */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-[11px] text-zinc-500 mb-1">Source reliability</label>
-              <Select value={draft.reliability ?? ''} onChange={(e) => updateDraft({ reliability: (e.target.value || undefined) as SourceReliability | undefined })} className="t-input">
-                <option value="">Not rated</option>
-                {SOURCE_RELIABILITY.map((r) => (
-                  <option key={r.code} value={r.code}>
-                    {r.code} — {r.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <label className="block text-[11px] text-zinc-500 mb-1">Information credibility</label>
-              <Select value={draft.credibility ?? ''} onChange={(e) => updateDraft({ credibility: (e.target.value || undefined) as InfoCredibility | undefined })} className="t-input">
-                <option value="">Not rated</option>
-                {INFO_CREDIBILITY.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.code} — {c.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          </div>
-
-          {/* Archived copy */}
-          <div>
-            <label className="block text-[11px] text-zinc-500 mb-1">Archived copy (Wayback Machine or other archive)</label>
+            )}
+          </Field>
+          <Field label="Accessed at">
+            <input type="text" value={draft.accessed_at} onChange={(e) => update({ accessed_at: e.target.value })} className="t-input font-mono" />
+          </Field>
+          <Field label="Source reliability">
+            <Select value={draft.reliability ?? ''} onChange={(e) => update({ reliability: (e.target.value || undefined) as SourceReliability | undefined })} className="t-input">
+              <option value="">Not rated</option>
+              {SOURCE_RELIABILITY.map((r) => (
+                <option key={r.code} value={r.code}>
+                  {r.code} — {r.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Information credibility">
+            <Select value={draft.credibility ?? ''} onChange={(e) => update({ credibility: (e.target.value || undefined) as InfoCredibility | undefined })} className="t-input">
+              <option value="">Not rated</option>
+              {INFO_CREDIBILITY.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} — {c.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </FieldGrid>
+        <Field label="Archived copy (Wayback Machine or other archive)">
+          {(id) => (
             <div className="flex items-center gap-1.5">
               <input
+                id={id}
                 type="text"
                 value={draft.archive_url || ''}
-                onChange={(e) => updateDraft({ archive_url: e.target.value || undefined })}
+                onChange={(e) => update({ archive_url: e.target.value || undefined })}
                 placeholder="https://web.archive.org/web/…"
                 className="t-input flex-1"
               />
@@ -365,29 +224,30 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
                 </a>
               )}
             </div>
-          </div>
-        </div>
+          )}
+        </Field>
+      </FormSection>
 
-        {/* Preserved copies */}
-        <div className="border-t border-[var(--t-border)] pt-3 space-y-2">
-          <div className="flex items-center gap-2">
-            <h2 className="t-label !text-zinc-400">Preserved copies ({captures.length})</h2>
-            <div className="flex-1" />
-            {evidenceApi ? (
-              <button
-                type="button"
-                className="t-btn"
-                disabled={!canCapture || capturing}
-                onClick={handleCapture}
-                title={canCapture ? 'Save a screenshot, PDF and MHTML of this page with SHA-256 hashes. Also saves the source.' : 'Enter an http(s) URL first'}
-              >
-                {capturing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5 opacity-70" />}
-                {capturing ? 'Capturing…' : 'Capture page'}
-              </button>
-            ) : (
-              <span className="text-[11px] text-zinc-500">Capturing pages is available in the desktop app</span>
-            )}
-          </div>
+      <FormSection
+        title="Preserved copies"
+        count={captures.length}
+        actions={
+          evidenceApi ? (
+            <button
+              type="button"
+              className="t-btn"
+              disabled={!canCapture || capturing}
+              onClick={handleCapture}
+              title={canCapture ? 'Save a screenshot, PDF and MHTML of this page with SHA-256 hashes. Also saves the source.' : 'Enter an http(s) URL first'}
+            >
+              {capturing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5 opacity-70" />}
+              {capturing ? 'Capturing…' : 'Capture page'}
+            </button>
+          ) : (
+            <span className="text-[11px] text-zinc-500">Capturing pages is available in the desktop app</span>
+          )
+        }
+      >
           {evidenceMsg && (
             <div
               className={`px-2.5 py-1.5 rounded-[3px] border text-[11.5px] ${
@@ -459,57 +319,35 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
               </div>
             );
           })}
-        </div>
+      </FormSection>
 
-        {/* Markdown Extract & Notes */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="t-label !text-zinc-400">Source Content & Extract</h2>
-            </div>
+      <FormSection title="Content and extract">
+        <MarkdownEditor
+          value={draft.markdownBody}
+          onChange={(val) => update({ markdownBody: val })}
+          onWikilinkClick={(target) => {
+            const ent = projectData.entities.find((e) => e.id === target || e.name === target);
+            if (ent) onOpenEntity(ent.id);
+          }}
+        />
+      </FormSection>
+
+      <FormSection title="Cited by relationships" count={citingRelationships.length}>
+        {citingRelationships.length > 0 ? (
+          <div className="rounded-[3px] border border-[var(--t-border)] divide-y divide-[var(--t-border-subtle)]">
+            {citingRelationships.map((rel) => (
+              <button key={rel.id} type="button" onClick={() => onOpenRelationship(rel.id)} className="t-row w-full !h-[28px] text-left">
+                <span className="truncate flex-1">
+                  {entityName(rel.source_entity)} <span className="font-mono text-[11px] text-zinc-500">{rel.type}</span> {entityName(rel.target_entity)}
+                </span>
+                <StatusBadge status={rel.status} size="sm" />
+              </button>
+            ))}
           </div>
-          <MarkdownEditor
-            value={draft.markdownBody}
-            onChange={(val) => updateDraft({ markdownBody: val })}
-            onWikilinkClick={(target) => {
-              const ent = projectData.entities.find((e) => e.id === target || e.name === target);
-              if (ent) onOpenEntity(ent.id);
-            }}
-          />
-        </div>
-
-        {/* Citations in Investigation */}
-        <div className="border-t border-[var(--t-border)] pt-3 space-y-3">
-          <h2 className="t-label !text-zinc-400 border-b border-obsidian-border pb-2">
-            Cited as Evidence in Relationships ({citingRelationships.length})
-          </h2>
-          {citingRelationships.length > 0 ? (
-            <div className="space-y-2">
-              {citingRelationships.map((rel) => (
-                <div
-                  key={rel.id}
-                  onClick={() => onOpenRelationship(rel.id)}
-                  className="p-2.5 bg-[var(--t-panel)] hover:bg-obsidian-hover border border-obsidian-border rounded cursor-pointer transition-colors flex items-center justify-between"
-                >
-                  <div className="truncate mr-3">
-                    <span className="font-mono text-xs text-purple-300 font-medium">
-                      {rel.type}
-                    </span>{' '}
-                    <span className="text-xs text-obsidian-muted">
-                      ({rel.source_entity} → {rel.target_entity})
-                    </span>
-                  </div>
-                  <StatusBadge status={rel.status} size="sm" />
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-obsidian-dim italic">
-              This source is not cited as evidence by any relationships yet.
-            </p>
-          )}
-        </div>
-      </div>
-    </div>
+        ) : (
+          <p className="text-[11.5px] text-zinc-500">No relationship cites this source yet.</p>
+        )}
+      </FormSection>
+    </EditorLayout>
   );
 };

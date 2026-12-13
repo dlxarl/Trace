@@ -310,6 +310,9 @@
   }
   .t-kv > dt { color: var(--t-muted); padding: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .t-kv > dd { color: var(--t-text); padding: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 0; user-select: text; }
+  /* Row buttons that appear on hover or keyboard focus */
+  .t-kv .reveal-on-row { opacity: 0; }
+  .t-kv > dd:hover .reveal-on-row, .t-kv .reveal-on-row:focus-visible { opacity: 1; }
   /* Menu / popover surface */
   .t-menu {
     background: var(--t-raised);
