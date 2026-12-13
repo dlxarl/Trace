@@ -212,11 +212,58 @@ export class ToolManager {
       fs.rmSync(dir, { recursive: true, force: true });
       return { ok: false, error: pip.timedOut ? 'Installation timed out.' : 'pip install failed — see the log.' };
     }
-    const show = await this.exec(vpy, ['-m', 'pip', 'show', spec.pip.package], () => {}, { timeoutMs: 30_000, capture: true });
-    const version = /^Version:\s*(\S+)/m.exec(show.stdout)?.[1];
+    const version = await this.installedVersion(spec);
     fs.writeFileSync(this.marker(spec), JSON.stringify({ package: spec.pip.package, version, extras, installed_at: new Date().toISOString() }, null, 2));
     log(`Installed ${spec.name} ${version ?? ''}`.trim(), 'info');
     return { ok: true };
+  }
+
+  /** Installed tools that have a newer version on PyPI which fits their Python. Nothing is installed. */
+  async checkUpdates(): Promise<{ updates: { id: string; version: string }[]; failed: string[] }> {
+    const updates: { id: string; version: string }[] = [];
+    const failed: string[] = [];
+    const installed = new Set(this.status().filter((t) => t.installed).map((t) => t.id));
+    await Promise.all(
+      TOOL_CATALOG.filter((spec) => installed.has(spec.id)).map(async (spec) => {
+        const args = ['-m', 'pip', 'install', '--no-input', '--upgrade', '--no-deps', '--dry-run', '--quiet', '--report', '-', spec.pip.package];
+        const r = await this.exec(this.venvBin(spec, 'python'), args, () => {}, { timeoutMs: 60_000, capture: true });
+        try {
+          if (r.code !== 0) throw new Error('pip failed');
+          const report = JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))) as { install?: { metadata?: { version?: string } }[] };
+          const version = report.install?.[0]?.metadata?.version;
+          if (version) updates.push({ id: spec.id, version });
+        } catch {
+          failed.push(spec.id);
+        }
+      }),
+    );
+    return { updates, failed };
+  }
+
+  /** Upgrades a tool in place. When pip fails, the installed version stays. */
+  async update(id: string, log: Log): Promise<{ ok: boolean; error?: string }> {
+    const spec = getToolSpec(id);
+    if (!spec) return { ok: false, error: 'Unknown tool' };
+    if (!fs.existsSync(this.venvBin(spec, spec.pip.bin))) return { ok: false, error: `${spec.name} is not installed` };
+    const vpy = this.venvBin(spec, 'python');
+    log(`pip install --upgrade ${spec.pip.package}`, 'info');
+    const pip = await this.exec(vpy, ['-m', 'pip', 'install', '--no-input', '--upgrade', spec.pip.package], log, { timeoutMs: 600_000 });
+    if (pip.code !== 0) return { ok: false, error: pip.timedOut ? 'The update timed out.' : 'pip could not update the tool. See the log.' };
+    const version = await this.installedVersion(spec);
+    let meta: Record<string, unknown> = {};
+    try {
+      meta = JSON.parse(fs.readFileSync(this.marker(spec), 'utf-8'));
+    } catch {
+      /* no marker */
+    }
+    fs.writeFileSync(this.marker(spec), JSON.stringify({ ...meta, package: spec.pip.package, version, updated_at: new Date().toISOString() }, null, 2));
+    log(`Updated ${spec.name} to ${version ?? 'the latest version'}`, 'info');
+    return { ok: true };
+  }
+
+  private async installedVersion(spec: ToolSpec): Promise<string | undefined> {
+    const show = await this.exec(this.venvBin(spec, 'python'), ['-m', 'pip', 'show', spec.pip.package], () => {}, { timeoutMs: 30_000, capture: true });
+    return /^Version:\s*(\S+)/m.exec(show.stdout)?.[1];
   }
 
   /** Tools installed before proxy support lack the SOCKS helper packages; add them on first proxied run. */

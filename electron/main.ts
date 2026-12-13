@@ -792,6 +792,11 @@ function setupIpcHandlers() {
     const send = (line: string, stream: string) => event.sender.send('tools:log', { runId: 'install:python', line, stream });
     return toolManager!.installPython(send);
   });
+  ipcMain.handle('tools:checkUpdates', async () => toolManager!.checkUpdates());
+  ipcMain.handle('tools:update', async (event, id: string) => {
+    const send = (line: string, stream: string) => event.sender.send('tools:log', { runId: `install:${id}`, line, stream });
+    return toolManager!.update(String(id), send);
+  });
   ipcMain.handle('tools:uninstall', async (_, id: string) => toolManager!.uninstall(String(id)));
   ipcMain.handle('tools:run', async (event, req: { id: string; input: string; runId: string }) => {
     const runId = String(req?.runId || '').slice(0, 64);

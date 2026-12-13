@@ -140,6 +140,9 @@ declare global {
           platform: string;
         }>;
         install: (id: string) => Promise<{ ok: boolean; error?: string }>;
+        update: (id: string) => Promise<{ ok: boolean; error?: string }>;
+        /** Asks PyPI about newer versions of the installed tools. */
+        checkUpdates: () => Promise<{ updates: { id: string; version: string }[]; failed: string[] }>;
         installPython: () => Promise<{ ok: boolean; error?: string }>;
         uninstall: (id: string) => Promise<{ ok: boolean; error?: string }>;
         run: (id: string, input: string, runId: string) => Promise<

@@ -249,7 +249,7 @@ docs/                      TOOLS, IMPORT, EVIDENCE, MCP, SAFETY
 ## Security and privacy
 
 - Data stays on your filesystem as readable Markdown, unless you lock a case.
-- No telemetry, analytics or cloud services. The app only makes network requests you trigger: transforms, the API console, page capture, Wayback lookups, installing and running tools, and Check for Updates (the public GitHub Releases API).
+- No telemetry, analytics or cloud services. The app only makes network requests you trigger: transforms, the API console, page capture, Wayback lookups, installing, updating and running tools, and Check for Updates (the public GitHub Releases API).
 - Tools run only when you press Run, from catalog-defined commands (no shell, validated input, isolated Python environments, hard timeout). They contact third-party sites from your computer, or through your proxy if one is set.
 - Locking, history, backups, proxy routing and API keys are described, including their limits, in [docs/SAFETY.md](docs/SAFETY.md). Routing hides your IP address from the sites you contact; it does not make you anonymous by itself.
 - The MCP server is off until you enable it. It reads only `projects/`, validates every id, refuses symlinks that point outside, and has no write operations.

@@ -158,6 +158,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   tools: {
     status: () => ipcRenderer.invoke('tools:status'),
     install: (id: string) => ipcRenderer.invoke('tools:install', id),
+    update: (id: string) => ipcRenderer.invoke('tools:update', id),
+    checkUpdates: () => ipcRenderer.invoke('tools:checkUpdates'),
     installPython: () => ipcRenderer.invoke('tools:installPython'),
     uninstall: (id: string) => ipcRenderer.invoke('tools:uninstall', id),
     run: (id: string, input: string, runId: string) => ipcRenderer.invoke('tools:run', { id, input, runId }),

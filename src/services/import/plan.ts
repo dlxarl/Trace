@@ -71,18 +71,21 @@ export function planImport(batch: ImportBatch, project: ProjectData): ImportPlan
     return { item, decision: 'create' };
   });
 
+  return { batch, entities, relationships: planRelationships(batch, entities, project) };
+}
+
+/** Links that already exist between the chosen endpoints are skipped. Depends on the entity decisions, so it runs after each change. */
+export function planRelationships(batch: ImportBatch, entities: PlannedEntity[], project: ProjectData): PlannedRelationship[] {
   const existingIdFor = new Map<string, string>();
   entities.forEach((p) => p.decision === 'link-existing' && p.duplicateOf && existingIdFor.set(p.item.key, p.duplicateOf.id));
   const relKeys = new Set(project.relationships.map((r) => `${r.source_entity}>${r.target_entity}|${r.type}`));
 
-  const relationships: PlannedRelationship[] = batch.relationships.map((item) => {
+  return batch.relationships.map((item) => {
     const s = existingIdFor.get(item.source);
     const t = existingIdFor.get(item.target);
     if (s && t && relKeys.has(`${s}>${t}|${item.type}`)) return { item, duplicateOf: `${s}>${t}`, decision: 'skip' };
     return { item, decision: 'create' };
   });
-
-  return { batch, entities, relationships };
 }
 
 export interface ImportRecords {

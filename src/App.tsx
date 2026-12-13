@@ -45,6 +45,7 @@ import { DeleteConfirmModal } from '@/components/modals/DeleteConfirmModal';
 import { CommandPaletteModal } from '@/components/modals/CommandPaletteModal';
 import { ShortcutsModal } from '@/components/modals/ShortcutsModal';
 import { SettingsModal } from '@/components/modals/SettingsModal';
+import { markBatchAdded } from '@/services/tools/toolStore';
 import { ImportDataModal } from '@/components/modals/ImportDataModal';
 import { WhatsNewModal } from '@/components/modals/WhatsNewModal';
 import { ReportModal } from '@/components/modals/ReportModal';
@@ -1165,6 +1166,7 @@ export function App() {
     await storage.saveSource(activeProjectId, records.source);
     for (const ent of records.entities) await storage.saveEntity(activeProjectId, ent);
     for (const rel of records.relationships) await storage.saveRelationship(activeProjectId, rel);
+    if (importBatch) markBatchAdded(importBatch);
     const updated = await storage.getProject(activeProjectId);
     setProjectData(updated);
     await loadWorkspaceData();
@@ -1594,6 +1596,7 @@ export function App() {
                   projectData={projectData}
                   selectedEntityId={selectedEntityId}
                   request={toolRequest}
+                  caseName={(id) => projects.find((p) => p.id === id)?.name ?? id}
                   onReviewBatch={(batch) => {
                     setImportBatch(batch);
                     setImportDataOpen(true);
