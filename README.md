@@ -132,7 +132,7 @@ Cases are exported to a `.zip` and imported from a `.zip`, a case folder, or a `
 
 ## Download
 
-Get the latest build from [**GitHub Releases**](https://github.com/dlxarl/Trace/releases): macOS (Apple Silicon and Intel), Windows x64 and Linux x64. The current version is `0.3.0-alpha.1`.
+Get the latest build from [**GitHub Releases**](https://github.com/dlxarl/Trace/releases): macOS (Apple Silicon and Intel), Windows x64 and Linux x64. The current version is `0.4.0-alpha.1`.
 
 **Settings → About & updates → Check for Updates** compares your version with the newest GitHub release (alpha pre-releases included) and shows its notes. Nothing is downloaded or installed automatically. The installed version's release notes are shown under **Changelog** (cached, so they work offline), and a **What's new** dialog appears once after an update. Builds without a published release show no changelog.
 
@@ -181,7 +181,7 @@ Output goes to `release/`.
 | `npm run package:all` | All of the above |
 | `npm run package:dir` | Unpacked macOS `.app` for quick testing |
 
-Intel artifacts are named `…-x86_64.*` (`build/renameArtifacts.cjs` renames electron-builder's `x64`), e.g. `Trace-0.3.0-alpha.1-mac-x86_64.dmg`. The MCP server is bundled automatically.
+Intel artifacts are named `…-x86_64.*` (`build/renameArtifacts.cjs` renames electron-builder's `x64`), e.g. `Trace-0.4.0-alpha.1-mac-x86_64.dmg`. The MCP server is bundled automatically.
 
 Every build gets a **Build ID** `YYYYMMDDHHMMSS-<12-char git commit>` (UTC time and commit; `unknown` without git), generated at compile time by `build/buildId.ts` and shown in the desktop app. It identifies a build; it is not a checksum of the binary.
 
