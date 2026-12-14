@@ -47,7 +47,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // History snapshots and backups
   history: {
     list: (projectId: string) => ipcRenderer.invoke('history:list', projectId),
-    snapshot: (projectId: string, label?: string) => ipcRenderer.invoke('history:snapshot', projectId, label),
+    snapshot: (projectId: string, label?: string, reason?: string) => ipcRenderer.invoke('history:snapshot', projectId, label, reason),
     changes: (projectId: string, id: string, against: 'previous' | 'current') => ipcRenderer.invoke('history:changes', projectId, id, against),
     file: (projectId: string, id: string, file: string) => ipcRenderer.invoke('history:file', projectId, id, file),
     restore: (projectId: string, id: string) => ipcRenderer.invoke('history:restore', projectId, id),
@@ -176,9 +176,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   },
 
-  // Read-only MCP server switch
+  // MCP server switches, AI proposal queue and write audit log
   mcp: {
     status: () => ipcRenderer.invoke('mcp:status'),
     setEnabled: (enabled: boolean) => ipcRenderer.invoke('mcp:setEnabled', enabled),
+    setWriteEnabled: (enabled: boolean) => ipcRenderer.invoke('mcp:setWriteEnabled', enabled),
+    listProposals: (projectId: string) => ipcRenderer.invoke('mcp:listProposals', projectId),
+    proposalCounts: () => ipcRenderer.invoke('mcp:proposalCounts'),
+    removeProposals: (projectId: string, proposalIds: string[]) => ipcRenderer.invoke('mcp:removeProposals', projectId, proposalIds),
+    clearProposals: (projectId: string) => ipcRenderer.invoke('mcp:clearProposals', projectId),
+    auditLog: (opts?: { projectId?: string; limit?: number }) => ipcRenderer.invoke('mcp:auditLog', opts),
   },
 });

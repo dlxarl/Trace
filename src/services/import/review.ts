@@ -63,7 +63,29 @@ export function decide(plan: ImportPlan, items: number[], decision: EntityDecisi
     if (decision === 'accept') return p.decision === 'skip' ? { ...p, decision: suggestedDecision(p) } : p;
     return { ...p, decision };
   });
-  return { ...plan, entities, relationships: planRelationships(plan.batch, entities, project) };
+  return { ...plan, entities, relationships: planRelationships(plan.batch, entities, project, plan.relationships) };
+}
+
+export function decideRelationships(plan: ImportPlan, items: number[], decision: 'create' | 'skip'): ImportPlan {
+  const chosen = new Set(items);
+  const relationships = plan.relationships.map((r, i) => {
+    if (!chosen.has(i)) return r;
+    if (r.duplicateOf) return { ...r, decision: 'skip' as const, userSkipped: decision === 'skip' || undefined };
+    return { ...r, decision, userSkipped: decision === 'skip' || undefined };
+  });
+  return { ...plan, relationships };
+}
+
+export function decideNotes(plan: ImportPlan, items: number[], decision: 'create' | 'skip'): ImportPlan {
+  const chosen = new Set(items);
+  const notes = (plan.notes ?? []).map((n, i) => (chosen.has(i) ? { ...n, decision } : n));
+  return { ...plan, notes };
+}
+
+export function decideSources(plan: ImportPlan, items: number[], decision: 'create' | 'skip'): ImportPlan {
+  const chosen = new Set(items);
+  const sources = (plan.sources ?? []).map((s, i) => (chosen.has(i) ? { ...s, decision } : s));
+  return { ...plan, sources };
 }
 
 export interface ImportChanges {
@@ -75,12 +97,25 @@ export interface ImportChanges {
   /** Links left out because one end is skipped. */
   droppedLinks: number;
   existingLinks: number;
+  /** Proposed notes selected for creation. */
+  notes: number;
+  /** Proposed attached sources selected for creation. */
+  sources: number;
 }
 
 /** What buildImportRecords() will write for this plan. */
 export function importChanges(plan: ImportPlan): ImportChanges {
   const target = new Map<string, string>();
-  const out: ImportChanges = { created: 0, linked: 0, skipped: 0, links: [], droppedLinks: 0, existingLinks: 0 };
+  const out: ImportChanges = {
+    created: 0,
+    linked: 0,
+    skipped: 0,
+    links: [],
+    droppedLinks: 0,
+    existingLinks: 0,
+    notes: (plan.notes ?? []).filter((n) => n.decision === 'create').length,
+    sources: (plan.sources ?? []).filter((s) => s.decision === 'create').length,
+  };
   for (const p of plan.entities) {
     if (p.decision === 'skip') out.skipped++;
     else if (p.decision === 'link-existing' && p.duplicateOf) {
@@ -95,8 +130,10 @@ export function importChanges(plan: ImportPlan): ImportChanges {
     const s = target.get(r.item.source);
     const t = target.get(r.item.target);
     if (!s || !t || s === t) out.droppedLinks++;
-    else if (r.decision === 'skip') out.existingLinks++;
-    else out.links.push(i);
+    else if (r.duplicateOf) out.existingLinks++;
+    else if (r.decision === 'skip') {
+      /* user skipped this link */
+    } else out.links.push(i);
   });
   return out;
 }

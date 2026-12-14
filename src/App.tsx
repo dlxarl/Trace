@@ -62,8 +62,7 @@ import { ExportGraphModal } from '@/components/modals/ExportGraphModal';
 import { ExtractTextModal } from '@/components/modals/ExtractTextModal';
 import { HistoryModal } from '@/components/modals/HistoryModal';
 import { applyMerge, planMerge } from '@/services/merge/mergeEntities';
-import { ToolsView } from '@/features/tools/ToolsView';
-import type { ToolId } from '@/services/tools/catalog';
+import { ToolsView, type ToolLaunchRequest } from '@/features/tools/ToolsView';
 import { Scratchpad, SCRATCH_ID } from '@/components/common/Scratchpad';
 import { extractIndicators } from '@/services/extract/extractIndicators';
 import { RecordsView } from '@/features/records/RecordsView';
@@ -158,8 +157,8 @@ export function App() {
   const [tourOpen, setTourOpen] = useState(false);
   const [vaultDialog, setVaultDialog] = useState<{ mode: 'lock' | 'unlock'; id: string; name: string } | null>(null);
   const prefs = usePreferences();
-  /** Tool (and optional batch of entities) to show in the Tools tab. */
-  const [toolRequest, setToolRequest] = useState<{ toolId: ToolId; entityIds?: string[]; at: number } | undefined>(undefined);
+  /** Tool or sub-panel (e.g. AI proposals) to show in the Tools tab. */
+  const [toolRequest, setToolRequest] = useState<ToolLaunchRequest | undefined>(undefined);
   const [mergeEntityId, setMergeEntityId] = useState<string | null>(null);
   const [mergePreselect, setMergePreselect] = useState<string[]>([]);
 
@@ -1160,18 +1159,59 @@ export function App() {
     });
   };
 
-  // Import external tool output (reviewed in ImportDataModal). Only creates
-  // records; existing entities are referenced, never rewritten.
+  // Persist approved import / AI proposal records. Only creates new records;
+  // existing entities are referenced, never rewritten.
+  const persistImportRecords = async (projectId: string, records: ImportRecords) => {
+    await storage.saveSource(projectId, records.source);
+    for (const src of records.attachedSources ?? []) await storage.saveSource(projectId, src);
+    for (const ent of records.entities) await storage.saveEntity(projectId, ent);
+    for (const rel of records.relationships) await storage.saveRelationship(projectId, rel);
+    for (const note of records.notes ?? []) await storage.saveNote(projectId, note);
+  };
+
+  // Import external tool output (reviewed in ImportDataModal).
   const handleCommitImport = async (records: ImportRecords) => {
     if (!activeProjectId) return;
-    await storage.saveSource(activeProjectId, records.source);
-    for (const ent of records.entities) await storage.saveEntity(activeProjectId, ent);
-    for (const rel of records.relationships) await storage.saveRelationship(activeProjectId, rel);
+    await window.electronAPI?.history
+      ?.snapshot(activeProjectId, `Before importing ${importBatch?.tool || 'tool output'}`, 'import')
+      .catch(() => null);
+    await persistImportRecords(activeProjectId, records);
     if (importBatch) markBatchAdded(importBatch);
     const updated = await storage.getProject(activeProjectId);
     setProjectData(updated);
     await loadWorkspaceData();
-    showToast(`Imported ${records.entities.length} entities, ${records.relationships.length} relationships`);
+    const parts = [
+      `${records.entities.length} entities`,
+      `${records.relationships.length} relationships`,
+      records.notes?.length ? `${records.notes.length} notes` : '',
+      records.attachedSources?.length ? `${records.attachedSources.length} sources` : '',
+    ].filter(Boolean);
+    showToast(`Imported ${parts.join(', ')}`);
+  };
+
+  // Apply approved AI proposals from Tools -> AI proposals: creates a History
+  // snapshot first, writes new Candidate records tagged "mcp", and dequeues applied items.
+  const handleApplyAiProposals = async (records: ImportRecords, appliedProposalIds: string[]) => {
+    if (!activeProjectId) return;
+    await window.electronAPI?.history
+      ?.snapshot(activeProjectId, 'Before applying AI proposals', 'import')
+      .catch(() => null);
+    await persistImportRecords(activeProjectId, records);
+    if (appliedProposalIds.length > 0) {
+      await window.electronAPI?.mcp?.removeProposals(activeProjectId, appliedProposalIds).catch(() => 0);
+    }
+    const updated = await storage.getProject(activeProjectId);
+    setProjectData(updated);
+    await loadWorkspaceData();
+    markSaved();
+    const countLabel = (n: number, one: string, many: string) => (n ? `${n} ${n === 1 ? one : many}` : '');
+    const parts = [
+      countLabel(records.entities.length, 'entity', 'entities'),
+      countLabel(records.relationships.length, 'link', 'links'),
+      countLabel(records.notes?.length ?? 0, 'note', 'notes'),
+      countLabel(records.attachedSources?.length ?? 0, 'source', 'sources'),
+    ].filter(Boolean);
+    showToast(`Applied AI proposals (${parts.join(', ') || 'linked to existing'}) — previous version saved in History`);
   };
 
   // Import an investigation from a .zip, a folder, or a project.md. Always
@@ -1646,6 +1686,7 @@ export function App() {
                     setImportBatch(batch);
                     setImportDataOpen(true);
                   }}
+                  onApplyProposals={handleApplyAiProposals}
                 />
               )}
 
@@ -1819,6 +1860,10 @@ export function App() {
           autosave: prefs.autosave,
           projects: projects.map((p) => ({ id: p.id, name: p.name, active: p.id === activeProjectId })),
           go: (t) => openTab(t, undefined, { graph: 'Interactive Graph', overview: 'Project Overview', search: 'Full-Text Search', timeline: 'Timeline', records: 'Records', tools: 'Tools' }[t]),
+          aiProposals: () => {
+            setToolRequest({ view: 'proposals', at: Date.now() });
+            openTab('tools', undefined, 'Tools');
+          },
           newEntity: () => setEntityModalOpen(true),
           newRelationship: () => setRelModalOpen(true),
           newSource: createSource,

@@ -22,12 +22,14 @@ import {
   parseRelationshipFile,
   parseSourceFile,
 } from '@/services/markdownParser';
+import { WorkspaceProposalStore } from '@/mcp/proposalStore';
 import { isValidId } from './ids';
 
 export { isValidId };
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const SUBDIRS = ['entities', 'relationships', 'sources', 'notes'] as const;
+const VAULT_EXT = '.trace-vault';
 
 
 /** Candidate locations of the desktop app's trace-config.json. */
@@ -46,6 +48,7 @@ export interface AppConfigInfo {
   path: string;
   workspacePath?: string;
   mcpEnabled: boolean;
+  mcpWriteEnabled: boolean;
 }
 
 /** Reads the desktop app config (first one found), or null if the app was never run. */
@@ -57,6 +60,7 @@ export function readAppConfig(env: NodeJS.ProcessEnv = process.env, candidates =
         path: cfg,
         workspacePath: typeof parsed?.workspacePath === 'string' ? parsed.workspacePath : undefined,
         mcpEnabled: parsed?.mcpEnabled === true,
+        mcpWriteEnabled: parsed?.mcpWriteEnabled === true,
       };
     } catch {
       /* missing or unreadable */
@@ -80,6 +84,17 @@ export function isMcpAccessEnabled(env: NodeJS.ProcessEnv = process.env, candida
   return !appDataExists(env, candidates);
 }
 
+/**
+ * MCP write proposal rule: ALWAYS off by default. Requires both MCP access and
+ * the separate "Allow write" toggle (or TRACE_MCP_ALLOW_WRITE=1 on a bare source checkout).
+ */
+export function isMcpWriteEnabled(env: NodeJS.ProcessEnv = process.env, candidates = appConfigCandidates(env)): boolean {
+  if (!isMcpAccessEnabled(env, candidates)) return false;
+  const cfg = readAppConfig(env, candidates);
+  if (cfg) return cfg.mcpEnabled && cfg.mcpWriteEnabled;
+  return env.TRACE_MCP_ALLOW_WRITE === '1';
+}
+
 /** Locates the workspace the desktop app uses, unless one is given explicitly. */
 export function resolveWorkspacePath(explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
   if (explicit) return path.resolve(explicit);
@@ -90,19 +105,33 @@ export function resolveWorkspacePath(explicit?: string, env: NodeJS.ProcessEnv =
 }
 
 export class WorkspaceReader {
+  private readonly workspaceRoot: string;
   private readonly projectsDir: string;
+  private readonly vaultsDir: string;
+  readonly proposals: WorkspaceProposalStore;
 
   constructor(workspacePath: string) {
-    this.projectsDir = path.resolve(workspacePath, 'projects');
+    this.workspaceRoot = path.resolve(workspacePath);
+    this.projectsDir = path.join(this.workspaceRoot, 'projects');
+    this.vaultsDir = path.join(this.workspaceRoot, 'vaults');
+    this.proposals = new WorkspaceProposalStore(this.workspaceRoot);
   }
 
   get root(): string {
     return this.projectsDir;
   }
 
-  /** Real path of a project directory, or null if it is invalid / missing / escapes. */
+  /** True when the case has an encrypted vault file at rest. */
+  isProjectLocked(projectId: string): boolean {
+    if (!isValidId(projectId)) return false;
+    const candidate = path.resolve(this.vaultsDir, `${projectId}${VAULT_EXT}`);
+    if (!candidate.startsWith(this.vaultsDir + path.sep)) return false;
+    return fs.existsSync(candidate);
+  }
+
+  /** Real path of a project directory, or null if it is invalid / locked / missing / escapes. */
   private projectDir(projectId: string): string | null {
-    if (!isValidId(projectId)) return null;
+    if (!isValidId(projectId) || this.isProjectLocked(projectId)) return null;
     let base: string;
     try {
       base = fs.realpathSync(this.projectsDir);

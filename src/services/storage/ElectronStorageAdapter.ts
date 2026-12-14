@@ -118,7 +118,7 @@ declare global {
       };
       history?: {
         list: (projectId: string) => Promise<import('@/types').SnapshotInfo[]>;
-        snapshot: (projectId: string, label?: string) => Promise<import('@/types').SnapshotInfo | null>;
+        snapshot: (projectId: string, label?: string, reason?: string) => Promise<import('@/types').SnapshotInfo | null>;
         changes: (projectId: string, id: string, against: 'previous' | 'current') => Promise<import('@/types').FileChange[]>;
         file: (projectId: string, id: string, file: string) => Promise<{ snapshot: string | null; now: string | null }>;
         restore: (projectId: string, id: string) => Promise<{ restored: number; removed: number }>;
@@ -160,6 +160,7 @@ declare global {
       mcp?: {
         status: () => Promise<{
           enabled: boolean;
+          writeEnabled: boolean;
           available: boolean;
           command: string;
           args: string[];
@@ -168,6 +169,12 @@ declare global {
           configPath: string;
         }>;
         setEnabled: (enabled: boolean) => Promise<boolean>;
+        setWriteEnabled: (enabled: boolean) => Promise<boolean>;
+        listProposals: (projectId: string) => Promise<import('@/services/mcp/proposals').McpProposal[]>;
+        proposalCounts: () => Promise<Record<string, number>>;
+        removeProposals: (projectId: string, proposalIds: string[]) => Promise<number>;
+        clearProposals: (projectId: string) => Promise<boolean>;
+        auditLog: (opts?: { projectId?: string; limit?: number }) => Promise<import('@/services/mcp/proposals').McpAuditEntry[]>;
       };
     };
   }

@@ -33,6 +33,7 @@ import {
   Briefcase,
   HelpCircle,
   Lock,
+  Sparkles,
 } from 'lucide-react';
 import type { PaletteCommand } from './CommandPaletteModal';
 
@@ -46,6 +47,7 @@ export interface PaletteContext {
   autosave: boolean;
   projects: { id: string; name: string; active: boolean }[];
   go: (type: 'graph' | 'overview' | 'search' | 'timeline' | 'records' | 'tools') => void;
+  aiProposals?: () => void;
   newEntity: () => void;
   newRelationship: () => void;
   newSource: () => void;
@@ -84,6 +86,7 @@ export function buildPaletteCommands(c: PaletteContext): PaletteCommand[] {
   add({ id: 'go-records', section: 'Go to', title: 'Records (table of all entities)', keywords: 'list table cards people bulk tag sort filter entities', icon: I(Table2), run: () => c.go('records') }, p);
   add({ id: 'go-timeline', section: 'Go to', title: 'Timeline', keywords: 'dates periods chronology', icon: I(CalendarRange), run: () => c.go('timeline') }, p);
   add({ id: 'go-tools', section: 'Go to', title: 'Tools', keywords: 'sherlock maigret marketplace osint mcp run install', icon: I(Wrench), run: () => c.go('tools') });
+  add({ id: 'go-ai-proposals', section: 'Go to', title: 'AI proposals (MCP review queue)', keywords: 'mcp ai proposals candidate review queue agent', icon: I(Sparkles), run: () => c.aiProposals?.() }, c.isDesktop && Boolean(c.aiProposals));
 
   add({ id: 'new-entity', section: 'Create', title: 'New entity…', keywords: 'person organization domain add', icon: I(Plus), run: c.newEntity }, p);
   add({ id: 'new-rel', section: 'Create', title: 'New relationship…', keywords: 'link connection edge add', icon: I(Share2), run: c.newRelationship }, p);

@@ -1,15 +1,20 @@
 /**
- * TRACE MCP server (stdio, JSON-RPC 2.0) — READ ONLY.
+ * TRACE MCP server (stdio, JSON-RPC 2.0).
  *
  * Usage:  node dist-mcp/trace-mcp.mjs [--workspace <path>]
  * Workspace resolution: --workspace > $TRACE_WORKSPACE > desktop app config > ~/Documents/trace
+ *
+ * Read-only by default. When the separate "Allow write" switch is enabled,
+ * write tools (`propose_entity`, `propose_relationship`, `propose_note`,
+ * `attach_source`) queue Candidate proposals tagged `mcp` for investigator
+ * review without modifying case files directly.
  *
  * Only `initialize`, `ping`, `tools/list` and `tools/call` are implemented.
  * stdout carries protocol messages only; diagnostics go to stderr.
  */
 import readline from 'node:readline';
-import { WorkspaceReader, isMcpAccessEnabled, resolveWorkspacePath } from '@/core/fsWorkspace';
-import { TOOL_DEFINITIONS, callTool, type ProjectSource } from './tools';
+import { WorkspaceReader, isMcpAccessEnabled, isMcpWriteEnabled, resolveWorkspacePath } from '@/core/fsWorkspace';
+import { ALL_TOOL_DEFINITIONS, TOOL_DEFINITIONS, callTool, type ProjectSource } from './tools';
 
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_LINE = 1024 * 1024;
@@ -28,8 +33,14 @@ export const DISABLED_MESSAGE =
 /**
  * @param isEnabled checked on every request, so the in-app switch takes effect
  *        immediately without restarting the client.
+ * @param isWriteEnabled separate "Allow write" switch (off by default).
  */
-export function createMcpHandler(source: ProjectSource, serverVersion: string, isEnabled: () => boolean = () => true) {
+export function createMcpHandler(
+  source: ProjectSource,
+  serverVersion: string,
+  isEnabled: () => boolean = () => true,
+  isWriteEnabled: () => boolean = () => false,
+) {
   return async function handle(msg: JsonRpcRequest): Promise<object | null> {
     const isNotification = msg.id === undefined;
     const reply = (result: unknown) => (isNotification ? null : { jsonrpc: '2.0', id: msg.id ?? null, result });
@@ -43,14 +54,22 @@ export function createMcpHandler(source: ProjectSource, serverVersion: string, i
     switch (msg.method) {
       case 'initialize': {
         const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
+        const writeOn = isEnabled() && isWriteEnabled();
         return reply({
           protocolVersion: SUPPORTED_PROTOCOLS.includes(requested) ? requested : SUPPORTED_PROTOCOLS[0],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'trace', title: 'TRACE investigations (read-only)', version: serverVersion },
+          serverInfo: {
+            name: 'trace',
+            title: writeOn ? 'TRACE investigations (read + proposal queue)' : 'TRACE investigations (read-only)',
+            version: serverVersion,
+          },
           instructions:
-            'Read-only access to local TRACE OSINT investigations. Call list_projects first, then get_project_summary. ' +
+            'Local TRACE OSINT investigations. Call list_projects first, then get_project_summary. ' +
             'Investigations are graphs: entities connected by relationships; each relationship has a verification status, ' +
-            'an evidence class (observed / hypothesis / disproven) and evidence sources. This server cannot modify data.',
+            'an evidence class (observed / hypothesis / disproven) and evidence sources. ' +
+            (writeOn
+              ? 'Proposal tools (propose_entity, propose_relationship, propose_note, attach_source) queue Candidate items tagged "mcp" for human review in TRACE and never overwrite case files directly.'
+              : 'Write proposals are turned off; this server cannot modify data.'),
         });
       }
       case 'notifications/initialized':
@@ -59,11 +78,13 @@ export function createMcpHandler(source: ProjectSource, serverVersion: string, i
       case 'ping':
         return reply({});
       case 'tools/list':
-        return reply({ tools: isEnabled() ? TOOL_DEFINITIONS : [] });
+        return reply({
+          tools: !isEnabled() ? [] : isWriteEnabled() ? ALL_TOOL_DEFINITIONS : TOOL_DEFINITIONS,
+        });
       case 'tools/call': {
         if (typeof params.name !== 'string') return fail(-32602, 'Invalid params: name is required');
         if (!isEnabled()) return reply({ content: [{ type: 'text', text: DISABLED_MESSAGE }], isError: true });
-        const result = await callTool(source, params.name, params.arguments);
+        const result = await callTool(source, params.name, params.arguments, { allowWrite: isWriteEnabled() });
         if (!result.ok) return reply({ content: [{ type: 'text', text: result.error }], isError: true });
         return reply({
           content: [{ type: 'text', text: JSON.stringify(result.data, null, 2) }],
@@ -84,12 +105,13 @@ function parseArgs(argv: string[]): { workspace?: string } {
 export function main() {
   const workspace = resolveWorkspacePath(parseArgs(process.argv.slice(2)).workspace);
   const reader = new WorkspaceReader(workspace);
-  // The in-app switch (trace-config.json → mcpEnabled) governs access whenever
-  // the desktop app is present; re-read on every request.
+  // The in-app switches (trace-config.json → mcpEnabled, mcpWriteEnabled) govern
+  // access whenever the desktop app is present; re-read on every request.
   const isEnabled = () => isMcpAccessEnabled();
-  const handle = createMcpHandler(reader, __APP_VERSION__, isEnabled);
+  const isWriteEnabled = () => isMcpWriteEnabled();
+  const handle = createMcpHandler(reader, __APP_VERSION__, isEnabled, isWriteEnabled);
   process.stderr.write(
-    `[trace-mcp] read-only server ${__APP_VERSION__}, projects: ${reader.root}, access: ${isEnabled() ? 'enabled' : 'disabled in app'}\n`,
+    `[trace-mcp] server ${__APP_VERSION__}, projects: ${reader.root}, read: ${isEnabled() ? 'enabled' : 'disabled'}, write: ${isWriteEnabled() ? 'proposals enabled' : 'disabled'}\n`,
   );
 
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });

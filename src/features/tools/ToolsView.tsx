@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { Bot, Download, History, LayoutGrid, Loader2, RefreshCw, Search } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Bot, Download, History, LayoutGrid, Loader2, RefreshCw, Search, Sparkles } from 'lucide-react';
 import type { ProjectData } from '@/types';
 import { TOOL_CATALOG, type ToolId, type ToolSpec } from '@/services/tools/catalog';
 import type { ImportBatch } from '@/services/import/types';
+import type { ImportRecords } from '@/services/import/plan';
+import type { McpAuditEntry, McpProposal } from '@/services/mcp/proposals';
 import {
   cancelTool,
   cardStatus,
@@ -26,6 +28,7 @@ import {
 import type { LogLine } from '@/services/tools/toolLog';
 import { EmptyState } from '@/components/common/EmptyState';
 import { SkeletonCards, SkeletonRows } from '@/components/common/Skeleton';
+import { AiProposalsPanel } from './AiProposalsPanel';
 import { McpPanel, type McpStatus } from './McpPanel';
 import { Notice, ToolLogo } from './parts';
 import { ToolCard } from './ToolCard';
@@ -33,7 +36,8 @@ import { ToolPanel } from './ToolPanel';
 import { ToolRunsList } from './ToolRunsList';
 
 export interface ToolLaunchRequest {
-  toolId: ToolId;
+  toolId?: ToolId;
+  view?: 'proposals' | 'mcp';
   entityIds?: string[];
   at: number;
 }
@@ -41,35 +45,77 @@ export interface ToolLaunchRequest {
 interface ToolsViewProps {
   projectData: ProjectData | null;
   selectedEntityId?: string | null;
-  /** Show this tool with the selected entity(ies) filled in; `at` makes each request distinct. */
+  /** Show this tool or sub-panel with the selected entity(ies) filled in; `at` makes each request distinct. */
   request?: ToolLaunchRequest;
   caseName: (id: string) => string;
   /** Hand a parsed run result to the import review dialog. */
   onReviewBatch: (batch: ImportBatch) => void;
+  /** Saves a History version first, applies approved AI proposals, and removes them from the queue. */
+  onApplyProposals?: (records: ImportRecords, appliedProposalIds: string[]) => Promise<void>;
 }
 
-type Selection = { kind: 'all' } | { kind: 'runs' } | { kind: 'tool'; id: string } | { kind: 'mcp' };
+type Selection = { kind: 'all' } | { kind: 'runs' } | { kind: 'proposals' } | { kind: 'tool'; id: string } | { kind: 'mcp' };
 
 /**
  * Tools: external OSINT tools that run on this machine, per-case run history,
  * and the read-only MCP server switch. Tool output never goes straight into the
  * case: it is turned into an import batch and reviewed first.
  */
-export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntityId, request, caseName, onReviewBatch }) => {
+export const ToolsView: React.FC<ToolsViewProps> = ({
+  projectData,
+  selectedEntityId,
+  request,
+  caseName,
+  onReviewBatch,
+  onApplyProposals,
+}) => {
   const desktop = !!window.electronAPI?.tools;
   const mcpApi = window.electronAPI?.mcp;
   const tools = useTools();
   const { status, python, updates, updateCheck } = tools;
   const [mcp, setMcp] = useState<McpStatus | null>(null);
-  const [sel, setSel] = useState<Selection>(request ? { kind: 'tool', id: request.toolId } : { kind: 'all' });
+  const [proposals, setProposals] = useState<McpProposal[]>([]);
+  const [loadingProposals, setLoadingProposals] = useState(false);
+  const [auditEntries, setAuditEntries] = useState<McpAuditEntry[]>([]);
+  const [sel, setSel] = useState<Selection>(() => {
+    if (request?.view === 'proposals') return { kind: 'proposals' };
+    if (request?.view === 'mcp') return { kind: 'mcp' };
+    if (request?.toolId) return { kind: 'tool', id: request.toolId };
+    return { kind: 'all' };
+  });
   const [query, setQuery] = useState('');
 
   const activeCaseId = projectData?.project.id;
   const runs = caseToolRuns(tools, activeCaseId);
 
+  const loadProposals = useCallback(async () => {
+    if (!mcpApi || !activeCaseId) {
+      setProposals([]);
+      return;
+    }
+    setLoadingProposals(true);
+    try {
+      setProposals(await mcpApi.listProposals(activeCaseId));
+    } catch {
+      setProposals([]);
+    } finally {
+      setLoadingProposals(false);
+    }
+  }, [mcpApi, activeCaseId]);
+
+  const loadAudit = useCallback(async () => {
+    if (!mcpApi) return;
+    try {
+      setAuditEntries(await mcpApi.auditLog({ limit: 50 }));
+    } catch {
+      setAuditEntries([]);
+    }
+  }, [mcpApi]);
+
   useEffect(() => {
     refreshTools().catch((e) => console.warn('Could not read the tool status:', e));
     mcpApi?.status().then(setMcp, () => setMcp(null));
+    void loadAudit();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -77,15 +123,35 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
     if (activeCaseId) {
       void loadCaseToolRuns(activeCaseId);
     }
-  }, [activeCaseId]);
+    void loadProposals();
+  }, [activeCaseId, loadProposals]);
 
   useEffect(() => {
-    if (request) setSel({ kind: 'tool', id: request.toolId });
+    if (!mcpApi) return;
+    const onFocus = () => {
+      void loadProposals();
+      if (sel.kind === 'mcp') void loadAudit();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [mcpApi, loadProposals, loadAudit, sel.kind]);
+
+  useEffect(() => {
+    if (!request) return;
+    if (request.view === 'proposals') setSel({ kind: 'proposals' });
+    else if (request.view === 'mcp') setSel({ kind: 'mcp' });
+    else if (request.toolId) setSel({ kind: 'tool', id: request.toolId });
   }, [request]);
 
   const toggleMcp = async () => {
     if (!mcpApi || !mcp) return;
     await mcpApi.setEnabled(!mcp.enabled);
+    setMcp(await mcpApi.status());
+  };
+
+  const toggleMcpWrite = async () => {
+    if (!mcpApi || !mcp) return;
+    await mcpApi.setWriteEnabled(!mcp.writeEnabled);
     setMcp(await mcpApi.status());
   };
 
@@ -185,11 +251,36 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
             </ListRow>
           )}
           {mcpApi && (
-            <ListRow active={sel.kind === 'mcp'} onClick={() => setSel({ kind: 'mcp' })}>
-              <Bot className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span className="flex-1 truncate">MCP server</span>
-              <span className={`text-[10.5px] ${mcp?.enabled ? 'text-emerald-400' : 'text-zinc-500'}`}>{mcp?.enabled ? 'On' : 'Off'}</span>
-            </ListRow>
+            <>
+              <ListRow
+                active={sel.kind === 'proposals'}
+                onClick={() => {
+                  setSel({ kind: 'proposals' });
+                  void loadProposals();
+                }}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <span className="flex-1 truncate">AI proposals</span>
+                {proposals.length > 0 && (
+                  <span className="font-mono text-[10px] px-1.5 py-[1px] rounded-full bg-[var(--t-accent-fill)] text-[var(--t-on-accent)] tabular-nums">
+                    {proposals.length}
+                  </span>
+                )}
+              </ListRow>
+              <ListRow
+                active={sel.kind === 'mcp'}
+                onClick={() => {
+                  setSel({ kind: 'mcp' });
+                  void loadAudit();
+                }}
+              >
+                <Bot className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <span className="flex-1 truncate">MCP server</span>
+                <span className={`text-[10.5px] ${mcp?.enabled ? 'text-emerald-400' : 'text-zinc-500'}`}>
+                  {mcp?.enabled ? (mcp.writeEnabled ? 'R/W' : 'On') : 'Off'}
+                </span>
+              </ListRow>
+            </>
           )}
           {desktop && !status ? (
             <SkeletonRows count={5} compact label="Checking installed tools…" />
@@ -221,8 +312,41 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
 
         <section className="flex-1 min-w-0 overflow-y-auto">
           {(python.busy || python.error || python.log.length > 0) && <PythonPanel {...python} />}
-          {sel.kind === 'mcp' && mcpApi ? (
-            <McpPanel mcp={mcp} available onToggle={toggleMcp} />
+          {sel.kind === 'proposals' && mcpApi ? (
+            <AiProposalsPanel
+              projectData={projectData}
+              proposals={proposals}
+              loading={loadingProposals}
+              onRefresh={() => void loadProposals()}
+              onOpenMcpSettings={() => {
+                setSel({ kind: 'mcp' });
+                void loadAudit();
+              }}
+              onApply={async (records, appliedIds) => {
+                if (!onApplyProposals) return;
+                await onApplyProposals(records, appliedIds);
+                await loadProposals();
+              }}
+              onClearAll={async () => {
+                if (!activeCaseId) return;
+                await mcpApi.clearProposals(activeCaseId);
+                await loadProposals();
+              }}
+            />
+          ) : sel.kind === 'mcp' && mcpApi ? (
+            <McpPanel
+              mcp={mcp}
+              available
+              pendingCount={proposals.length}
+              auditEntries={auditEntries}
+              onToggle={toggleMcp}
+              onToggleWrite={toggleMcpWrite}
+              onOpenProposals={() => {
+                setSel({ kind: 'proposals' });
+                void loadProposals();
+              }}
+              onRefreshAudit={() => void loadAudit()}
+            />
           ) : sel.kind === 'runs' ? (
             <div className="max-w-[860px] px-5 py-4 space-y-3">
               <div>

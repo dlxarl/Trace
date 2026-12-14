@@ -91,14 +91,19 @@ export const ImportDataModal: React.FC<ImportDataModalProps> = ({ isOpen, onClos
         ...projectData.entities.map((e) => e.id),
         ...projectData.relationships.map((r) => r.id),
         ...projectData.sources.map((s) => s.id),
+        ...projectData.notes.map((n) => n.id),
       ]);
-      await onCommit(buildImportRecords(plan, { existingIds }));
+      await onCommit(buildImportRecords(plan, { existingIds, project: projectData }));
       close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
     }
   };
+
+  const hasChanges = Boolean(
+    changes && (changes.created > 0 || changes.links.length > 0 || changes.notes > 0 || changes.sources > 0),
+  );
 
   return (
     <Dialog
@@ -112,12 +117,14 @@ export const ImportDataModal: React.FC<ImportDataModalProps> = ({ isOpen, onClos
           {changes && (
             <span className="mr-auto text-[11.5px] text-zinc-400 tabular-nums">
               {changes.created} new · {changes.linked} already in the case · {changes.skipped} skipped · {changes.links.length} new links
+              {changes.notes > 0 ? ` · ${changes.notes} notes` : ''}
+              {changes.sources > 0 ? ` · ${changes.sources} sources` : ''}
             </span>
           )}
           <button type="button" className="t-btn" onClick={close}>
             Cancel
           </button>
-          <button type="button" className="t-btn t-btn-primary" disabled={!changes || busy || (changes.created === 0 && changes.links.length === 0)} onClick={commit}>
+          <button type="button" className="t-btn t-btn-primary" disabled={!hasChanges || busy} onClick={commit}>
             {busy ? 'Importing…' : 'Import into case'}
           </button>
         </>

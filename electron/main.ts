@@ -17,6 +17,7 @@ import { listVaults, lockCase, unlockCase, vaultPath, WrongPassphraseError } fro
 import { chromiumProxyRules, effectiveProxy, fillKeys, logTarget, maskProxy, NetLog, normaliseNetwork, parseProxyUrl, redactSecrets, type NetworkSettings } from '../src/services/tools/proxy';
 import * as hist from './history';
 import * as bk from './backups';
+import { WorkspaceProposalStore } from '../src/mcp/proposalStore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,8 +41,10 @@ const viaLabel = () => {
 
 interface AppConfig {
   workspacePath?: string;
-  /** Read-only MCP server access, toggled in Tools. Off by default. */
+  /** MCP server read access, toggled in Tools. Off by default. */
   mcpEnabled?: boolean;
+  /** Separate MCP write-proposal access ("Allow write"), toggled in Tools. Off by default. */
+  mcpWriteEnabled?: boolean;
   /** Appearance: follows the OS unless forced. */
   theme?: 'system' | 'light' | 'dark';
   /** Rolling backups of every case (renderer preferences are mirrored here). */
@@ -265,6 +268,12 @@ function mcpScriptPath(): string {
     : path.join(__dirname, '../dist-mcp/trace-mcp.mjs');
 }
 
+function mcpProposalStore(): WorkspaceProposalStore {
+  return new WorkspaceProposalStore(currentWorkspacePath, {
+    readFile: (filePath) => readText(filePath),
+  });
+}
+
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit();
@@ -465,8 +474,11 @@ function setupIpcHandlers() {
         return {};
       }
       const result = await removeProjectDir(currentWorkspacePath, dir, m, (p) => shell.trashItem(p));
-      // A permanent delete removes the case's history and backups too; 'keep'/'trash' leave them.
+      // A permanent delete removes the case's history, backups and queued proposals too; 'keep'/'trash' leave them.
       safety?.forget(id, m === 'delete');
+      if (m === 'delete') {
+        await mcpProposalStore().clearProposals(id).catch(() => {});
+      }
       return result;
     });
   });
@@ -839,12 +851,14 @@ function setupIpcHandlers() {
   });
   ipcMain.handle('tools:cancel', async (_, runId: string) => toolManager!.cancel(String(runId)));
 
-  // Read-only MCP server: on/off switch + launch details for MCP clients.
+  // MCP server: read + proposal-queue switches, pending proposals and audit log.
   // The bundled server is executed by this app's own binary in Node mode.
   ipcMain.handle('mcp:status', async () => {
     const script = mcpScriptPath();
+    const cfg = loadConfig();
     return {
-      enabled: loadConfig().mcpEnabled === true,
+      enabled: cfg.mcpEnabled === true,
+      writeEnabled: cfg.mcpWriteEnabled === true,
       available: fs.existsSync(script),
       command: process.execPath,
       args: [script],
@@ -856,6 +870,35 @@ function setupIpcHandlers() {
   ipcMain.handle('mcp:setEnabled', async (_, enabled: boolean) => {
     saveConfig({ mcpEnabled: enabled === true });
     return loadConfig().mcpEnabled === true;
+  });
+  ipcMain.handle('mcp:setWriteEnabled', async (_, enabled: boolean) => {
+    saveConfig({ mcpWriteEnabled: enabled === true });
+    return loadConfig().mcpWriteEnabled === true;
+  });
+  ipcMain.handle('mcp:listProposals', async (_, projectId: string) => {
+    const id = String(projectId || '');
+    getProjectDir(id);
+    return caseQueue.run(id, () => mcpProposalStore().listProposals(id));
+  });
+  ipcMain.handle('mcp:proposalCounts', async () => {
+    return mcpProposalStore().listProposalCounts();
+  });
+  ipcMain.handle('mcp:removeProposals', async (_, projectId: string, proposalIds: string[]) => {
+    const id = String(projectId || '');
+    getProjectDir(id);
+    const ids = Array.isArray(proposalIds) ? proposalIds.map((x) => String(x || '')) : [];
+    return caseQueue.run(id, () => mcpProposalStore().removeProposals(id, ids));
+  });
+  ipcMain.handle('mcp:clearProposals', async (_, projectId: string) => {
+    const id = String(projectId || '');
+    getProjectDir(id);
+    await caseQueue.run(id, () => mcpProposalStore().clearProposals(id));
+    return true;
+  });
+  ipcMain.handle('mcp:auditLog', async (_, opts?: { projectId?: string; limit?: number }) => {
+    const projectId = typeof opts?.projectId === 'string' && opts.projectId ? opts.projectId : undefined;
+    const limit = typeof opts?.limit === 'number' && Number.isFinite(opts.limit) ? Math.max(1, Math.min(500, Math.round(opts.limit))) : 100;
+    return mcpProposalStore().listAudit({ projectId, limit });
   });
 
   // Appearance: persist the choice, make native dialogs match, recolour the window chrome.
@@ -955,13 +998,17 @@ function setupVaultIpc() {
       if (!fs.existsSync(path.join(caseDir, 'project.md'))) return { ok: false as const, error: 'Case not found.' };
       // The plain folder is removed afterwards, so every file must really be here first.
       await ensureLocal(caseDir);
-      // Plain copies in history and backups would defeat the lock, so they go too.
+      // Plain copies in history, backups and pending proposals would defeat the lock, so they go too.
       const r = await lockCase({
         workspace: currentWorkspacePath,
         id,
         caseDir,
         pass: String(pass ?? ''),
-        also: [path.join(currentWorkspacePath, '.trace', 'history', id), path.join(currentWorkspacePath, '.trace', 'backups', id)],
+        also: [
+          path.join(currentWorkspacePath, '.trace', 'history', id),
+          path.join(currentWorkspacePath, '.trace', 'backups', id),
+          path.join(currentWorkspacePath, '.trace', 'proposals', id),
+        ],
       });
       safety?.forget(id, false);
       return { ok: true as const, files: r.files };
@@ -1055,8 +1102,9 @@ function setupSafetyIpc() {
     await ensureLocal(dir);
     return hist.listSnapshots(dir);
   });
-  ipcMain.handle('history:snapshot', async (_, projectId: string, label?: string) => {
-    return need().snapshotLocal(getProjectDir(projectId) && projectId, 'manual', typeof label === 'string' && label.trim() ? label.trim() : undefined, true);
+  ipcMain.handle('history:snapshot', async (_, projectId: string, label?: string, reason?: string) => {
+    const r: hist.SnapshotReason = reason === 'import' ? 'import' : 'manual';
+    return need().snapshotLocal(getProjectDir(projectId) && projectId, r, typeof label === 'string' && label.trim() ? label.trim() : undefined, true);
   });
   ipcMain.handle('history:changes', async (_, projectId: string, id: string, against: 'previous' | 'current') => {
     const s = need();

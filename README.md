@@ -99,9 +99,9 @@ Preserved evidence travels with a case `.zip` and is restored on import in the d
 
 See [docs/SAFETY.md](docs/SAFETY.md) for exactly what each of these does and does not cover.
 
-### AI agents (MCP, read-only)
+### AI agents (MCP)
 
-A local [Model Context Protocol](https://modelcontextprotocol.io) server ships inside the app and lets AI agents explore your cases as graphs: list cases, search entities, read entity and relationship details, walk neighbourhoods, follow evidence and find paths. It is **read-only** and **off by default** (**Tools → MCP server**, which shows the ready-to-paste client configuration). Locked cases are not readable. See [docs/MCP.md](docs/MCP.md).
+A local [Model Context Protocol](https://modelcontextprotocol.io) server ships inside the app and lets AI agents explore your cases as graphs: list cases, search entities, read entity and relationship details, walk neighbourhoods, follow evidence and find paths. It is **off by default** (**Tools → MCP server**, which shows the ready-to-paste client configuration). A separate **Allow write** switch (also off by default) lets agents call `propose_entity`, `propose_relationship`, `propose_note` and `attach_source`: proposals go into **Tools → AI proposals** as `Candidate` items tagged `mcp`, save a **History** version before being applied, and never overwrite case files directly. Locked cases refuse both reads and proposals, and all MCP write calls are audited. See [docs/MCP.md](docs/MCP.md).
 
 ---
 
@@ -231,12 +231,12 @@ src/
 │   ├── graph/             Graph view, force layout, theme, "as of" filter, palette, transform console
 │   ├── records/           Records table and cards, filters, bulk actions
 │   ├── timeline/          Timeline view and model
-│   ├── tools/             Tools view: marketplace, runner, MCP switch
+│   ├── tools/             Tools view: marketplace, runner, AI proposals review, MCP switches
 │   ├── search/            Full-text search, filters, saved searches
 │   ├── projects/          Case brief
 │   └── entities/ relationships/ sources/ notes/   Editors
 ├── core/                  Read-only investigation queries and sandboxed workspace reader
-├── mcp/                   Read-only MCP server (stdio JSON-RPC) and tool definitions
+├── mcp/                   Local MCP server (stdio JSON-RPC), read/proposal tools and proposal store
 ├── services/
 │   ├── storage/           Electron (disk) and browser adapters
 │   ├── import/ extract/   Import adapters and review plan; indicator extraction from text
@@ -262,7 +262,7 @@ docs/                      TOOLS, IMPORT, EVIDENCE, MCP, SAFETY
 - No telemetry, analytics or cloud services. The app only makes network requests you trigger: transforms, the API console, page capture, Wayback lookups, installing, updating and running tools, and Check for Updates (the public GitHub Releases API).
 - Tools run only when you press Run, from catalog-defined commands (no shell, validated input, isolated Python environments, hard timeout). They contact third-party sites from your computer, or through your proxy if one is set.
 - Locking, history, backups, proxy routing and API keys are described, including their limits, in [docs/SAFETY.md](docs/SAFETY.md). Routing hides your IP address from the sites you contact; it does not make you anonymous by itself.
-- The MCP server is off until you enable it. It reads only `projects/`, validates every id, refuses symlinks that point outside, and has no write operations.
+- The MCP server is off until you enable it. It reads only `projects/`, validates every id, refuses symlinks and locked cases, and keeps **Allow write** off by default; when enabled, write calls only queue `Candidate` proposals tagged `mcp` (with an audit log) for human review.
 - Everything else works fully offline.
 
 ## License
