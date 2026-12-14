@@ -25,6 +25,7 @@ import { useReleaseNotes } from '@/services/updates/useReleaseNotes';
 import type { ProjectSummary, StorageUsage, Workspace } from '@/types';
 import { GRAPH_LAYOUTS } from '@/features/graph/GraphLayoutSwitch';
 import { formatBytes } from '@/utils/format';
+import type { ScrollMode } from '@/utils/wheelGestures';
 import { useTheme, type ThemeMode } from '@/services/theme';
 import { checkForUpdates, RELEASES_PAGE_URL, type UpdateCheckResult } from '@/services/updates/updateChecker';
 
@@ -34,6 +35,12 @@ const SETTINGS_TABS: { id: SettingsTab; label: string; icon: React.ComponentType
   { id: 'files', label: 'Files & storage', icon: HardDrive },
   { id: 'network', label: 'Network & keys', icon: NetworkIcon, desktopOnly: true },
   { id: 'about', label: 'About & updates', icon: Info },
+];
+
+const GRAPH_SCROLL: { id: ScrollMode; label: string; title: string }[] = [
+  { id: 'auto', label: 'Auto', title: 'Two fingers on a trackpad move the graph, a mouse wheel zooms' },
+  { id: 'pan', label: 'Pan', title: 'Scrolling always moves the graph; pinch or Cmd/Ctrl + scroll zooms' },
+  { id: 'zoom', label: 'Zoom', title: 'Scrolling always zooms; drag the canvas or hold Shift to move' },
 ];
 
 interface SettingsModalProps {
@@ -74,7 +81,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [resetConfirm, setResetConfirm] = useState(false);
   const { mode: themeMode, setMode: setThemeMode } = useTheme();
-  const { autosave, graphLayout, hoverGlow } = usePreferences();
+  const { autosave, graphLayout, hoverGlow, graphScroll } = usePreferences();
   const [tab, setTab] = useState<SettingsTab>('general');
   const [updateState, setUpdateState] = useState<'idle' | 'checking'>('idle');
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
@@ -247,6 +254,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <Section title="Graph">
             <Row label="Glow on hover" description="Soft circular highlight around the hovered node">
               <Toggle on={hoverGlow} onClick={() => setPreferences({ hoverGlow: !hoverGlow })} />
+            </Row>
+            <Row label="Scroll on graph" description="Auto: a trackpad moves the graph, a mouse wheel zooms">
+              <div className="flex items-stretch h-[24px] border border-[var(--t-border)] rounded-[3px] overflow-hidden">
+                {GRAPH_SCROLL.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    title={m.title}
+                    aria-pressed={graphScroll === m.id}
+                    onClick={() => setPreferences({ graphScroll: m.id })}
+                    className={`px-3 text-[11.5px] border-l border-[var(--t-border)] first:border-l-0 ${
+                      graphScroll === m.id ? 'bg-[var(--t-active)] text-zinc-100' : 'text-zinc-500 hover:text-zinc-200 hover:bg-[var(--t-hover)]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
             </Row>
             <Row label="Default graph layout" description="For cases whose nodes have no saved positions">
               <div className="flex items-stretch h-[24px] border border-[var(--t-border)] rounded-[3px] overflow-hidden">

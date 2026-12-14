@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CalendarRange, Camera, ExternalLink, FileText, Network, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { parsePartialDate, RELATIONSHIP_STATUSES, type ProjectData, type RelationshipStatus } from '@/types';
 import { Select } from '@/components/common/Select';
 import { EmptyState } from '@/components/common/EmptyState';
+import { listenForGestures } from '@/utils/wheelGestures';
 import { asOfDateForPeriod, buildTimeline, buildTimelineTicks, timelineTags, type PeriodItem } from './buildTimeline';
 
 interface Props {
@@ -15,6 +16,7 @@ interface Props {
 
 const statusColor = (s: string) => `var(--t-status-${s})`;
 const ZOOM_STEPS = [1, 1.5, 2, 3, 4, 6, 8, 12, 16];
+const MAX_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1];
 
 /** Chronology of the case: relationship periods as bars on one zoomable axis, source dates as markers. */
 export const TimelineView: React.FC<Props> = ({
@@ -29,9 +31,8 @@ export const TimelineView: React.FC<Props> = ({
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [includeSources, setIncludeSources] = useState(true);
-  const [zoomIdx, setZoomIdx] = useState(0);
+  const [zoom, setZoom] = useState(1);
 
-  const zoom = ZOOM_STEPS[zoomIdx] ?? 1;
   const tags = useMemo(() => timelineTags(projectData), [projectData]);
 
   const fromValid = !fromDate.trim() || Boolean(parsePartialDate(fromDate));
@@ -65,28 +66,59 @@ export const TimelineView: React.FC<Props> = ({
     setToDate('');
   };
 
-  const stepZoom = (delta: number) => {
-    setZoomIdx((cur) => Math.max(0, Math.min(ZOOM_STEPS.length - 1, cur + delta)));
-  };
-
-  // React's own wheel listener is passive and cannot stop the window from zooming.
   const scrollRef = useRef<HTMLDivElement>(null);
+  const axisRef = useRef<HTMLDivElement>(null);
+  /** The point of the axis (0–1) that has to stay at this window x after the next zoom. */
+  const holdRef = useRef<{ ratio: number; x: number } | null>(null);
+
+  const zoomTo = (next: number, clientX?: number) => {
+    const axis = axisRef.current?.getBoundingClientRect();
+    const view = scrollRef.current?.getBoundingClientRect();
+    if (axis && view) {
+      // Without a cursor, hold the middle of the visible part.
+      const x = clientX ?? (Math.max(axis.left, view.left + 300) + view.right) / 2;
+      holdRef.current = { ratio: Math.max(0, Math.min(1, (x - axis.left) / axis.width)), x };
+    }
+    setZoom(Math.max(1, Math.min(MAX_ZOOM, next)));
+  };
+  const stepZoom = (dir: 1 | -1) =>
+    zoomTo(dir > 0 ? (ZOOM_STEPS.find((z) => z > zoom + 0.01) ?? MAX_ZOOM) : ([...ZOOM_STEPS].reverse().find((z) => z < zoom - 0.01) ?? 1));
+
+  useLayoutEffect(() => {
+    const hold = holdRef.current;
+    holdRef.current = null;
+    const axis = axisRef.current?.getBoundingClientRect();
+    if (hold && axis && scrollRef.current) scrollRef.current.scrollLeft += axis.left + hold.ratio * axis.width - hold.x;
+  }, [zoom]);
+
   const isEmpty = tl.items.length === 0;
+  const zoomByRef = useRef<(factor: number, clientX: number) => void>(() => {});
+  useEffect(() => {
+    zoomByRef.current = (factor, clientX) => zoomTo(zoom * factor, clientX);
+  });
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    let travelled = 0;
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      // A trackpad pinch sends many small events; one step per 40 px keeps it controllable.
-      travelled += e.deltaY;
-      if (Math.abs(travelled) < 40) return;
-      stepZoom(travelled < 0 ? 1 : -1);
-      travelled = 0;
+    let factor = 1;
+    let raf = 0;
+    const stop = listenForGestures(el, {
+      mode: () => 'pan',
+      // Plain scrolling stays with the browser.
+      accepts: (_e, move) => move?.kind !== 'pan',
+      onMove: (move, clientX) => {
+        if (move.kind !== 'zoom') return;
+        factor *= move.factor;
+        raf ||= requestAnimationFrame(() => {
+          raf = 0;
+          zoomByRef.current(factor, clientX);
+          factor = 1;
+        });
+      },
+    });
+    return () => {
+      stop();
+      cancelAnimationFrame(raf);
     };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
   }, [isEmpty]);
 
   const handleBarClick = (e: React.MouseEvent<HTMLButtonElement>, it: PeriodItem) => {
@@ -202,7 +234,7 @@ export const TimelineView: React.FC<Props> = ({
           <button
             type="button"
             className="px-1.5 h-full text-zinc-400 hover:text-zinc-100 hover:bg-[var(--t-hover)] disabled:opacity-40"
-            disabled={zoomIdx === 0}
+            disabled={zoom <= 1}
             onClick={() => stepZoom(-1)}
             aria-label="Zoom out"
             title="Zoom out"
@@ -215,18 +247,18 @@ export const TimelineView: React.FC<Props> = ({
           <button
             type="button"
             className="px-1.5 h-full text-zinc-400 hover:text-zinc-100 hover:bg-[var(--t-hover)] disabled:opacity-40"
-            disabled={zoomIdx === ZOOM_STEPS.length - 1}
+            disabled={zoom >= MAX_ZOOM}
             onClick={() => stepZoom(1)}
             aria-label="Zoom in"
-            title="Zoom in (or Cmd/Ctrl + scroll)"
+            title="Zoom in (or pinch, or Cmd/Ctrl + scroll)"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
-          {zoomIdx > 0 && (
+          {zoom > 1 && (
             <button
               type="button"
               className="px-1.5 h-full border-l border-[var(--t-border)] text-zinc-400 hover:text-zinc-100 hover:bg-[var(--t-hover)]"
-              onClick={() => setZoomIdx(0)}
+              onClick={() => zoomTo(1)}
               aria-label="Reset zoom"
               title="Fit full range"
             >
@@ -261,7 +293,7 @@ export const TimelineView: React.FC<Props> = ({
               <div className="sticky left-0 z-30 w-[300px] shrink-0 bg-[var(--t-bg)] border-r border-[var(--t-border-subtle)] px-3 flex items-center text-[10.5px] text-zinc-500">
                 Click a bar to open Graph “As of”
               </div>
-              <div className="relative flex-1 h-[24px] mx-4">
+              <div ref={axisRef} className="relative flex-1 h-[24px] mx-4">
                 {ticks.map((tick) => (
                   <span
                     key={`${tick.ms}-${tick.label}`}

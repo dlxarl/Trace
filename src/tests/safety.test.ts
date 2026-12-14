@@ -239,5 +239,7 @@ describe('diff and preferences', () => {
     expect(parsePreferences({ autosave: 'no' }).autosave).toBe(true);
     expect(parsePreferences({ graphLayout: 'concentric', hoverGlow: false })).toMatchObject({ graphLayout: 'concentric', hoverGlow: false });
     expect(parsePreferences({ graphLayout: 'cose' }).graphLayout).toBe('force'); // unknown names fall back
+    expect(parsePreferences({ graphScroll: 'pan' }).graphScroll).toBe('pan');
+    expect(parsePreferences({ graphScroll: 'spin' }).graphScroll).toBe('auto');
   });
 });

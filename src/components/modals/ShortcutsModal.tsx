@@ -82,12 +82,21 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ isOpen, onClose 
       {
         category: 'Interactive Graph Canvas',
         items: [
-          { keys: ['Scroll'], description: 'Zoom in and out' },
-          { keys: ['Drag'], description: 'Pan canvas or reposition nodes with physics repulsion' },
+          { keys: ['Drag'], description: 'Move the canvas or a node' },
           { keys: ['S'], description: 'Lasso selection (hold Shift to add to current selection)' },
           { keys: ['I'], description: 'Focus on the selected entity and its neighborhood (Esc exits)' },
           { keys: [modKey, 'Z'], description: 'Undo node move or layout (with Shift: redo)' },
           { keys: ['Right-Click'], description: 'Open node, edge, group, or canvas context menu' },
+        ],
+      },
+      {
+        category: 'Trackpad & Mouse',
+        items: [
+          { keys: ['Two fingers'], description: 'Move around the graph' },
+          { keys: ['Pinch'], description: 'Zoom the graph or timeline at the cursor' },
+          { keys: [modKey, 'Scroll'], description: 'Zoom the graph or timeline at the cursor' },
+          { keys: ['Mouse wheel'], description: 'Zoom the graph (change in Settings → Scroll on graph)' },
+          { keys: ['Shift', 'Mouse wheel'], description: 'Move the graph sideways' },
         ],
       },
     ],

@@ -440,6 +440,8 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow: hidden;
+  /* Scrolling past an edge must not go back to the previous page. */
+  overscroll-behavior: none;
   user-select: none;
   margin: 0;
   padding: 0;

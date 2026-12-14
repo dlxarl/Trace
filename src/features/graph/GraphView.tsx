@@ -12,6 +12,7 @@ import { buildGraphStyle } from './graphStyle';
 import { registerGraphSnapshot } from './graphSnapshot';
 import { recallGraphView, rememberGraphView } from './graphMemory';
 import { usePreferences } from '@/services/preferences';
+import { useGraphGestures } from './useGraphGestures';
 import { useTheme } from '@/services/theme';
 import {
   Maximize2,
@@ -168,6 +169,8 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const cyRef = useRef<Core | null>(null);
   /** Same instance as cyRef, for children that must re-render when it appears. */
   const [cyInstance, setCyInstance] = useState<Core | null>(null);
+  const canvasAreaRef = useRef<HTMLDivElement>(null);
+  useGraphGestures(canvasAreaRef, cyInstance);
   const activeLayoutRef = useRef<cytoscape.Layouts | null>(null);
   const { graphLayout, hoverGlow } = usePreferences();
   /** How this tab was left last time. Read once: the component is mounted anew for every case and tab. */
@@ -703,7 +706,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
       layout: { name: 'preset' },
       minZoom: 0.05,
       maxZoom: 4,
-      wheelSensitivity: 0.25,
       textureOnViewport: false,
       hideEdgesOnViewport: false,
       pixelRatio: 'auto',
@@ -750,7 +752,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
       );
     });
 
-    // Interactive physics simulation on node drag (nodes bounce and repel each other)
     cy.on('drag', 'node', (evt: EventObject) => {
       if (connectionDragRef.current) {
         const node = evt.target;
@@ -1958,7 +1959,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       </div>
 
       {/* Canvas area (palette docks inside it) */}
-      <div className="relative flex-1 min-h-0">
+      <div ref={canvasAreaRef} className="relative flex-1 min-h-0">
         {/* On the canvas: in the toolbar a narrow window would cut off the button that clears it. */}
         {asOfValid && (
           <span
@@ -1989,6 +1990,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       )}
       <div
         ref={containerRef}
+        data-graph-surface="canvas"
         onMouseLeave={() => setHoveredEdge(null)}
         onDragOver={(e) => {
           e.preventDefault();

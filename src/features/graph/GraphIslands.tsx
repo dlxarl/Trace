@@ -111,7 +111,7 @@ export const GraphIslands: React.FC<GraphIslandsProps> = ({ cy, groups, onlyIds,
     <>
       {/* Opacity on the canvas, not the fills, so that an island and its rounded edge read as one shape. */}
       <canvas ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none opacity-[0.16]" aria-hidden />
-      <div ref={labelsRef} className="absolute inset-0 z-[2] overflow-hidden pointer-events-none">
+      <div ref={labelsRef} data-graph-surface="canvas" className="absolute inset-0 z-[2] overflow-hidden pointer-events-none">
         {groups.map((g) => (
           <button
             key={g.id}

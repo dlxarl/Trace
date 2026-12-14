@@ -27,6 +27,7 @@ export const LassoOverlay: React.FC<LassoOverlayProps> = ({ onSelect, onCancel }
 
   return (
     <div
+      data-graph-surface="canvas"
       className="absolute inset-0 z-[3] cursor-crosshair"
       style={{ touchAction: 'none' }}
       onPointerDown={(e) => {

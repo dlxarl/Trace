@@ -3,6 +3,7 @@
  * every component sees a change at once. Not part of any case.
  */
 import { useSyncExternalStore } from 'react';
+import { SCROLL_MODES, type ScrollMode } from '@/utils/wheelGestures';
 
 export interface Preferences {
   /** Save edits automatically a moment after you stop typing. */
@@ -11,6 +12,8 @@ export interface Preferences {
   graphLayout: GraphLayoutName;
   /** Soft circle around the node under the cursor. */
   hoverGlow: boolean;
+  /** What scrolling does on the graph: 'auto' moves with a trackpad and zooms with a mouse wheel. */
+  graphScroll: ScrollMode;
 }
 
 const GRAPH_LAYOUT_NAMES = ['force', 'breadthfirst', 'concentric', 'grid'] as const;
@@ -20,6 +23,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   autosave: true,
   graphLayout: 'force',
   hoverGlow: true,
+  graphScroll: 'auto',
 };
 
 export const PREFS_KEY = 'trace_prefs';
@@ -31,6 +35,7 @@ export function parsePreferences(raw: unknown): Preferences {
     autosave: bool(o.autosave, DEFAULT_PREFERENCES.autosave),
     graphLayout: GRAPH_LAYOUT_NAMES.find((n) => n === o.graphLayout) ?? DEFAULT_PREFERENCES.graphLayout,
     hoverGlow: bool(o.hoverGlow, DEFAULT_PREFERENCES.hoverGlow),
+    graphScroll: SCROLL_MODES.find((m) => m === o.graphScroll) ?? DEFAULT_PREFERENCES.graphScroll,
   };
 }
 

@@ -4,6 +4,7 @@ import './index.css'
 import { ErrorBoundary } from './components/common/ErrorBoundary'
 import { deviceHints, isPhone } from './services/device'
 import { initTheme } from './services/theme'
+import { blockPagePinch } from './utils/wheelGestures'
 
 initTheme()
 
@@ -21,6 +22,7 @@ async function start() {
     show(<MobileNotice />)
     return
   }
+  blockPagePinch()
   const { default: App } = await import('./App')
   show(<App />)
 }
