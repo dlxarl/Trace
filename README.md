@@ -183,6 +183,16 @@ Output goes to `release/`.
 
 Intel artifacts are named `…-x86_64.*` (`build/renameArtifacts.cjs` renames electron-builder's `x64`), e.g. `Trace-0.4.0-alpha.1-mac-x86_64.dmg`. The MCP server is bundled automatically.
 
+### Releasing
+
+Pushing a version tag builds all three systems on GitHub's runners ([`.github/workflows/release.yml`](.github/workflows/release.yml)) and creates a **draft** release with the files and `SHA256SUMS.txt`:
+
+1. Set the version: `npm version 0.4.0-beta.1 --no-git-tag-version`, update it in this README, commit and push.
+2. Tag that commit: `git tag v0.4.0-beta.1 && git push origin v0.4.0-beta.1`. The tag must match `package.json`, otherwise the run stops.
+3. When the run is done, open the draft in GitHub Releases, write the notes (the app shows them in **Changelog** and **What's new**) and publish it.
+
+Versions with a suffix (`-alpha.1`, `-beta.1`) are marked as pre-releases. Pull requests that change packaging files run the same builds without creating a release.
+
 Every build gets a **Build ID** `YYYYMMDDHHMMSS-<12-char git commit>` (UTC time and commit; `unknown` without git), generated at compile time by `build/buildId.ts` and shown in the desktop app. It identifies a build; it is not a checksum of the binary.
 
 The version has a single source: `version` in `package.json`, read by the renderer (`__APP_VERSION__`), Electron, electron-builder, the MCP server and the update checker.
