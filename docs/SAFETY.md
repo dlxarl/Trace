@@ -40,9 +40,10 @@ Removing a case *permanently* also removes its history and backups. “Keep file
 
 | Traffic | Routed? |
 | :--- | :--- |
-| Sherlock, Maigret | Yes (`--proxy`) |
-| Holehe, Ignorant | Yes (`ALL_PROXY` / `HTTP(S)_PROXY`; the SOCKS helper package is installed with them or added on first proxied run) |
+| Sherlock, Maigret, whoisit | Yes (`--proxy`) |
+| Social Analyzer, Holehe, Ignorant, waymore | Yes (`ALL_PROXY` / `HTTP(S)_PROXY`; the SOCKS helper package is installed with them or added on first proxied run) |
 | DNSRecon, dnstwist | **No**: they send raw DNS queries. While a proxy is on they are blocked, unless you allow direct runs |
+| ExifTool | Offline only: inspects local files and makes no network requests |
 | Page capture (screenshot / PDF / MHTML) | Yes; WebRTC address leaks are disabled |
 | API requests and Wayback lookups | Yes |
 | Update check | No (made by the app window) |

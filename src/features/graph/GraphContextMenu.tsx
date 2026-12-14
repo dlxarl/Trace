@@ -26,6 +26,7 @@ import { Entity, ProjectData } from '@/types';
 import { EntityIcon, getEntityTypeColor } from '@/components/common/EntityIcon';
 import { getTransformsForEntity } from '@/services/transforms/registry';
 import { TransformDefinition } from '@/services/transforms/types';
+import { TOOL_CATALOG, type ToolId } from '@/services/tools/catalog';
 
 export interface GraphContextMenuState {
   visible: boolean;
@@ -65,6 +66,9 @@ interface GraphContextMenuProps {
   onSelectNeighbors: (id: string, direction: 'all' | 'in' | 'out') => void;
   onSelectByType: (type: string) => void;
   onHideNode: (id: string) => void;
+  /** Currently selected entity ids on the canvas (for batch tool execution). */
+  selectedEntityIds?: string[];
+  onRunTool?: (toolId: ToolId, entityIds: string[]) => void;
   // Edges
   onOpenRelationship: (id: string) => void;
   onConfirmRelationship?: (id: string) => void;
@@ -96,6 +100,8 @@ export const GraphContextMenu: React.FC<GraphContextMenuProps> = ({
   onSelectNeighbors,
   onSelectByType,
   onHideNode,
+  selectedEntityIds = [],
+  onRunTool,
   onOpenRelationship,
   onConfirmRelationship,
   onDeleteRelationship,
@@ -415,6 +421,48 @@ export const GraphContextMenu: React.FC<GraphContextMenuProps> = ({
                   </div>
                 );
               })()}
+
+              {/* External OSINT Tools (single node or multi-selected batch) */}
+              {onRunTool &&
+                (() => {
+                  const targetIds =
+                    selectedEntityIds.length > 1 && selectedEntityIds.includes(selectedNodeEntity.id)
+                      ? selectedEntityIds
+                      : [selectedNodeEntity.id];
+                  const targetEntities = projectData.entities.filter((e) => targetIds.includes(e.id));
+                  const matchingTools = TOOL_CATALOG.filter((t) => t.input.kind !== 'file')
+                    .map((t) => ({
+                      spec: t,
+                      ids: targetEntities.filter((e) => t.input.entityTypes.includes(e.type)).map((e) => e.id),
+                    }))
+                    .filter((x) => x.ids.length > 0);
+                  if (matchingTools.length === 0) return null;
+
+                  return (
+                    <div className="mb-1.5 pb-1.5 border-b border-[var(--t-border)]">
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400 flex items-center justify-between">
+                        <span>{targetIds.length > 1 ? `Run tool (${targetIds.length} selected)` : 'OSINT Tools'}</span>
+                        <span className="text-[9px] text-zinc-500 font-mono font-normal">{matchingTools.length}</span>
+                      </div>
+                      <div className="space-y-0.5 max-h-36 overflow-y-auto">
+                        {matchingTools.map(({ spec, ids }) => (
+                          <button
+                            key={spec.id}
+                            type="button"
+                            onClick={() => {
+                              onRunTool(spec.id, ids);
+                              onClose();
+                            }}
+                            className="t-menu-item justify-between"
+                          >
+                            <span className="truncate">{spec.name}</span>
+                            <span className="text-[10px] font-mono text-zinc-500">{ids.length > 1 ? `${ids.length} entities` : spec.category}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
               <button
                 type="button"

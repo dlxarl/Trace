@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertTriangle, Download, Loader2 } from 'lucide-react';
-import type { ToolSpec } from '@/services/tools/catalog';
+import { isSystemTool, type ToolSpec } from '@/services/tools/catalog';
 import type { CardStatus, ToolState } from '@/services/tools/toolStore';
 import { Elapsed, InstallProgress, ToolLogo } from './parts';
 
@@ -17,6 +17,7 @@ interface ToolCardProps {
 /** One tool in the overview: what it does, its state, and the next useful action. */
 export const ToolCard: React.FC<ToolCardProps> = ({ spec, status, state, desktop, onOpen, onInstall, onUpdate }) => {
   const setting = status.kind === 'working' && (status.job === 'install' || status.job === 'update');
+  const systemTool = isSystemTool(spec);
   return (
     <div className="relative flex flex-col gap-2.5 p-3 rounded-[4px] border border-[var(--t-border)] bg-[var(--t-panel)] hover:border-[var(--t-border-hover)] focus-within:border-[var(--t-accent)]">
       <div className="flex items-start gap-2.5">
@@ -43,13 +44,13 @@ export const ToolCard: React.FC<ToolCardProps> = ({ spec, status, state, desktop
               <StatusText status={status} startedAt={state.startedAt} />
             </div>
             <div className="relative z-10">
-              {desktop && status.kind === 'absent' && (
+              {desktop && status.kind === 'absent' && !systemTool && (
                 <button type="button" className="t-btn" onClick={onInstall} aria-label={`Install ${spec.name}`}>
                   <Download className="w-3.5 h-3.5" />
                   Install
                 </button>
               )}
-              {status.kind === 'update' && (
+              {status.kind === 'update' && !systemTool && (
                 <button type="button" className="t-btn" onClick={onUpdate} aria-label={`Update ${spec.name}`}>
                   Update
                 </button>
@@ -90,10 +91,11 @@ export const StatusText: React.FC<{ status: CardStatus; startedAt?: number }> = 
     case 'installed':
       return (
         <span className="text-zinc-400">
-          Installed{status.version && <span className="font-mono text-[11px] text-zinc-500"> {status.version}</span>}
+          {status.system ? 'System binary' : 'Installed'}
+          {status.version && <span className="font-mono text-[11px] text-zinc-500"> {status.version}</span>}
         </span>
       );
     default:
-      return <span className="text-zinc-500">Not installed</span>;
+      return <span className="text-zinc-500">{status.system ? 'System binary not found' : 'Not installed'}</span>;
   }
 };

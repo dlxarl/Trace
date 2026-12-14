@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { ToolManager } from './tools';
+import { deleteToolRun, listToolRuns, markToolRunAdded, saveToolRun } from './toolRuns';
 import { readImportSelection } from './caseFiles';
 import { CloudFilesError, createCaseQueue, ensureLocal, exists, listCases, readCase, readText, waitingReads } from './caseReader';
 import { detectCloudService } from './cloudStorage';
@@ -779,11 +780,43 @@ function setupIpcHandlers() {
   });
 
   // External OSINT tools (catalog only; see electron/tools.ts)
-  ipcMain.handle('tools:status', async () => ({
-    python: await toolManager!.findPython(),
-    tools: toolManager!.status(),
-    platform: process.platform,
-  }));
+  ipcMain.handle('tools:status', async () => {
+    const [python] = await Promise.all([toolManager!.findPython(), toolManager!.probeSystemTools()]);
+    return {
+      python,
+      tools: toolManager!.status(),
+      platform: process.platform,
+    };
+  });
+  ipcMain.handle('tools:pickFile', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose file to inspect',
+      properties: ['openFile'],
+    });
+    return res.canceled ? null : (res.filePaths[0] ?? null);
+  });
+  ipcMain.handle('tools:listRuns', async (_, projectId: string) => {
+    const id = String(projectId || '');
+    const dir = getProjectDir(id);
+    return caseQueue.run(id, () => listToolRuns(dir));
+  });
+  ipcMain.handle('tools:saveRun', async (_, projectId: string, record: any) => {
+    const id = String(projectId || '');
+    const dir = getProjectDir(id);
+    await caseQueue.run(id, () => saveToolRun(dir, record));
+    return { ok: true };
+  });
+  ipcMain.handle('tools:markRunAdded', async (_, projectId: string, runId: string) => {
+    const id = String(projectId || '');
+    const dir = getProjectDir(id);
+    return caseQueue.run(id, () => markToolRunAdded(dir, String(runId || '')));
+  });
+  ipcMain.handle('tools:deleteRun', async (_, projectId: string, runId: string) => {
+    const id = String(projectId || '');
+    const dir = getProjectDir(id);
+    return caseQueue.run(id, () => deleteToolRun(dir, String(runId || '')));
+  });
   ipcMain.handle('tools:install', async (event, id: string) => {
     const send = (line: string, stream: string) => event.sender.send('tools:log', { runId: `install:${id}`, line, stream });
     return toolManager!.install(String(id), send);

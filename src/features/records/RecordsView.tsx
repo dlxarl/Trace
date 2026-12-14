@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, GitMerge, LayoutGrid, Plus, Search, Table2, Tag, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Blocks, GitMerge, LayoutGrid, Plus, Search, Table2, Tag, Trash2, X } from 'lucide-react';
 import { ENTITY_TYPES, type Entity, type EntityType, type ProjectData } from '@/types';
 import { EntityIcon, getEntityTypeLabel } from '@/components/common/EntityIcon';
+import { ActionMenu } from '@/components/common/ActionMenu';
 import { EmptyState } from '@/components/common/EmptyState';
 import { Select } from '@/components/common/Select';
+import { TOOL_CATALOG, type ToolId } from '@/services/tools/catalog';
 import {
   allTags,
   applyTag,
@@ -26,6 +28,8 @@ interface Props {
   onDeleteEntities: (ids: string[]) => void;
   /** Opens the merge dialog with this entity as the starting point. */
   onMerge: (id: string, others: string[]) => void;
+  /** Opens Tools prefilled with the selected compatible entities for batch execution. */
+  onRunTool?: (toolId: ToolId, entityIds: string[]) => void;
 }
 
 const VIEW_KEY = 'trace_records_view';
@@ -43,7 +47,7 @@ const COLS: { key: SortKey; label: string; className: string }[] = [
   { key: 'updated_at', label: 'Changed', className: 'w-[104px]' },
 ];
 
-export const RecordsView: React.FC<Props> = ({ projectData, onOpenEntity, onCreateEntity, onSaveEntities, onDeleteEntities, onMerge }) => {
+export const RecordsView: React.FC<Props> = ({ projectData, onOpenEntity, onCreateEntity, onSaveEntities, onDeleteEntities, onMerge, onRunTool }) => {
   const [filter, setFilter] = useState<RecordFilter>(NO_RECORD_FILTER);
   const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'name', dir: 'asc' });
   const [view, setView] = useState<'table' | 'cards'>(() => {
@@ -72,6 +76,16 @@ export const RecordsView: React.FC<Props> = ({ projectData, onOpenEntity, onCrea
   const picked = useMemo(() => rows.filter((r) => selected.has(r.id)), [rows, selected]);
   const typesPresent = useMemo(() => ENTITY_TYPES.filter((t) => all.some((r) => r.type === t.type)), [all]);
   const filtered = !!(filter.query || filter.type || filter.tag || filter.links !== 'all');
+  const runnableTools = useMemo(
+    () =>
+      TOOL_CATALOG.filter((t) => t.input.kind !== 'file')
+        .map((t) => ({
+          spec: t,
+          ids: picked.filter((r) => t.input.entityTypes.includes(r.type)).map((r) => r.id),
+        }))
+        .filter((x) => x.ids.length > 0),
+    [picked],
+  );
 
   useEffect(() => {
     if (view !== 'cards' || !cardGridRef.current) return;
@@ -347,6 +361,23 @@ export const RecordsView: React.FC<Props> = ({ projectData, onOpenEntity, onCrea
             <GitMerge className="w-3 h-3" />
             Merge…
           </button>
+          {onRunTool && runnableTools.length > 0 && (
+            <ActionMenu
+              label="Run tool…"
+              title="Run an OSINT tool on the selected matching entities"
+              groups={[
+                {
+                  heading: picked.length > 1 ? 'Batch run on selected' : 'Run OSINT tool',
+                  actions: runnableTools.map(({ spec, ids }) => ({
+                    label: spec.name,
+                    icon: <Blocks className="w-3.5 h-3.5" />,
+                    hint: `${ids.length} ${ids.length === 1 ? 'entity' : 'entities'}`,
+                    onSelect: () => onRunTool(spec.id, ids),
+                  })),
+                },
+              ]}
+            />
+          )}
           <button type="button" className="t-btn t-btn-danger" onClick={() => onDeleteEntities(picked.map((r) => r.id))}>
             <Trash2 className="w-3 h-3" />
             Delete

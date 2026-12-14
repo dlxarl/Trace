@@ -77,28 +77,35 @@ export function chromiumProxyRules(url: string): string {
   return url.replace(/^socks5h:/, 'socks5:');
 }
 
-export type ToolRouting = 'flag' | 'env' | 'none';
+export type ToolRouting = 'flag' | 'env' | 'local' | 'none';
 const ROUTING: Record<ToolId, ToolRouting> = {
   sherlock: 'flag',
   maigret: 'flag',
+  'social-analyzer': 'env',
   holehe: 'env',
   ignorant: 'env',
+  whoisit: 'flag',
   dnsrecon: 'none',
   dnstwist: 'none',
+  waymore: 'env',
+  exiftool: 'local',
 };
 export const toolRouting = (id: ToolId): ToolRouting => ROUTING[id] ?? 'none';
 
 /** Extra packages a tool needs to speak SOCKS. */
 export const PROXY_EXTRAS: Partial<Record<ToolId, string[]>> = {
   sherlock: ['PySocks'],
+  'social-analyzer': ['PySocks'],
+  waymore: ['PySocks'],
   holehe: ['socksio'],
   ignorant: ['socksio'],
+  whoisit: ['socksio'],
 };
 
-/** Command-line flags that route a tool's traffic. aiohttp-socks (Maigret) rejects "socks5h". */
+/** Command-line flags that route a tool's traffic. aiohttp-socks (Maigret) and httpx/socksio (whoisit) reject "socks5h". */
 export function proxyArgs(id: ToolId, url: string): string[] {
   if (toolRouting(id) !== 'flag') return [];
-  return ['--proxy', id === 'maigret' ? url.replace(/^socks5h:/, 'socks5:') : url];
+  return ['--proxy', id === 'maigret' || id === 'whoisit' ? url.replace(/^socks5h:/, 'socks5:') : url];
 }
 
 export function proxyEnv(id: ToolId, url: string): Record<string, string> {
@@ -110,6 +117,9 @@ export type RouteDecision = { ok: true; args: string[]; env: Record<string, stri
 
 /** Decides how a tool run is routed; refuses when a proxy is on and the tool cannot use it. */
 export function routeTool(id: ToolId, name: string, n: NetworkSettings): RouteDecision {
+  if (toolRouting(id) === 'local') {
+    return { ok: true, args: [], env: {}, via: null };
+  }
   const url = effectiveProxy(n);
   if (!url) {
     if (n.mode === 'custom') return { ok: false, error: 'The proxy address in Settings is not valid. Fix it or turn the proxy off.' };

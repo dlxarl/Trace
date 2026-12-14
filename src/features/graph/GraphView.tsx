@@ -39,6 +39,7 @@ import {
   Network,
 } from 'lucide-react';
 import { EmptyState } from '@/components/common/EmptyState';
+import type { ToolId } from '@/services/tools/catalog';
 import { RelationshipDiscoveryModal } from '@/components/modals/RelationshipDiscoveryModal';
 import { EntityPalette } from './EntityPalette';
 import { TransformConsole } from './TransformConsole';
@@ -120,6 +121,7 @@ interface GraphViewProps {
     name?: string
   ) => Promise<void> | void;
   onConfirmRelationship?: (relationshipId: string) => void;
+  onRunToolOnEntities?: (toolId: ToolId, entityIds: string[]) => void;
   activeRunningTransformId?: string;
 }
 
@@ -147,6 +149,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   onBatchAddEntitiesAndRelationships,
   onCreateEntityAtPosition,
   onConfirmRelationship,
+  onRunToolOnEntities,
   activeRunningTransformId,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -2072,6 +2075,16 @@ export const GraphView: React.FC<GraphViewProps> = ({
           onSelectNeighbors={selectNeighbors}
           onSelectByType={selectByType}
           onHideNode={(id) => setHiddenNodeIds((prev) => new Set([...prev, id]))}
+          selectedEntityIds={
+            cyRef.current
+              ? cyRef.current
+                  .$('node:selected')
+                  .toArray()
+                  .filter((n) => !n.data('isNote') && !n.data('isGroup'))
+                  .map((n) => n.id())
+              : []
+          }
+          onRunTool={onRunToolOnEntities}
           onOpenRelationship={onOpenRelationship}
           onConfirmRelationship={onConfirmRelationship}
           onDeleteRelationship={onDeleteRelationship}

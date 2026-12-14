@@ -158,8 +158,8 @@ export function App() {
   const [tourOpen, setTourOpen] = useState(false);
   const [vaultDialog, setVaultDialog] = useState<{ mode: 'lock' | 'unlock'; id: string; name: string } | null>(null);
   const prefs = usePreferences();
-  /** Tool to show in the Tools tab, set by the inspector's Run menu. */
-  const [toolRequest, setToolRequest] = useState<{ toolId: ToolId; at: number } | undefined>(undefined);
+  /** Tool (and optional batch of entities) to show in the Tools tab. */
+  const [toolRequest, setToolRequest] = useState<{ toolId: ToolId; entityIds?: string[]; at: number } | undefined>(undefined);
   const [mergeEntityId, setMergeEntityId] = useState<string | null>(null);
   const [mergePreselect, setMergePreselect] = useState<string[]>([]);
 
@@ -1445,6 +1445,11 @@ export function App() {
                   onConfirmRelationship={handleConfirmRelationship}
                   onBatchAddEntitiesAndRelationships={handleBatchAddEntitiesAndRelationships}
                   onCreateEntityAtPosition={handleCreateEntityAtPosition}
+                  onRunToolOnEntities={(toolId, entityIds) => {
+                    if (entityIds[0]) selectEntity(entityIds[0]);
+                    setToolRequest({ toolId, entityIds, at: Date.now() });
+                    openTab('tools', undefined, 'Tools');
+                  }}
                   activeRunningTransformId={activeRunningTransformId}
                 />
               )}
@@ -1615,6 +1620,11 @@ export function App() {
                     setMergePreselect(others);
                     setMergeEntityId(id);
                   }}
+                  onRunTool={(toolId, entityIds) => {
+                    if (entityIds[0]) selectEntity(entityIds[0]);
+                    setToolRequest({ toolId, entityIds, at: Date.now() });
+                    openTab('tools', undefined, 'Tools');
+                  }}
                 />
               )}
 
@@ -1692,7 +1702,7 @@ export function App() {
           onMergeEntity={(id) => setMergeEntityId(id)}
           onOpenTool={(entityId, toolId) => {
             selectEntity(entityId);
-            setToolRequest({ toolId, at: Date.now() });
+            setToolRequest({ toolId, entityIds: [entityId], at: Date.now() });
             openTab('tools', undefined, 'Tools');
           }}
           activeRunningTransformId={activeRunningTransformId}

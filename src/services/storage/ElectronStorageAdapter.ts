@@ -136,7 +136,7 @@ declare global {
       tools?: {
         status: () => Promise<{
           python: { found: boolean; command?: string; version?: string; managed?: boolean };
-          tools: { id: string; installed: boolean; version?: string; installedAt?: string }[];
+          tools: { id: string; installed: boolean; version?: string; installedAt?: string; system?: boolean; installHint?: string }[];
           platform: string;
         }>;
         install: (id: string) => Promise<{ ok: boolean; error?: string }>;
@@ -150,6 +150,11 @@ declare global {
           | { ok: false; error: string }
         >;
         cancel: (runId: string) => Promise<boolean>;
+        pickFile?: () => Promise<string | null>;
+        listRuns?: (projectId: string) => Promise<any[]>;
+        saveRun?: (projectId: string, record: any) => Promise<{ ok: boolean }>;
+        markRunAdded?: (projectId: string, runId: string) => Promise<boolean>;
+        deleteRun?: (projectId: string, runId: string) => Promise<boolean>;
         onLog: (cb: (e: { runId: string; line: string; stream: string }) => void) => () => void;
       };
       mcp?: {

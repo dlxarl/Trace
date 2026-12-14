@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToolManager } from '../../electron/tools';
+import { deleteToolRun, listToolRuns, markToolRunAdded, saveToolRun } from '../../electron/toolRuns';
 import { getToolSpec } from '@/services/tools/catalog';
 import { filterLog, installProgress } from '@/services/tools/toolLog';
 
@@ -106,5 +107,109 @@ describe.skipIf(process.platform === 'win32')('updating tools (fake pip, no netw
     expect(await mgr.update('holehe', () => {})).toMatchObject({ ok: false });
     expect(marker('holehe').version).toBe('1.0');
     expect(await mgr.update('dnstwist', () => {})).toMatchObject({ ok: false, error: 'dnstwist is not installed' });
+  });
+});
+
+describe('per-case run history, rerun, and batch execution', () => {
+  let caseDir: string;
+  beforeEach(() => {
+    caseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-case-runs-'));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    fs.rmSync(caseDir, { recursive: true, force: true });
+  });
+
+  it('persists, marks added, lists newest first, and deletes run records in .trace/runs/', async () => {
+    expect(await listToolRuns(caseDir)).toEqual([]);
+    const rec1: any = {
+      id: 'run-1',
+      caseId: 'case-a',
+      toolId: 'sherlock',
+      toolName: 'Sherlock',
+      value: 'alice',
+      targets: [{ value: 'alice' }],
+      startedAt: '2026-12-14T08:00:00.000Z',
+      durationMs: 1200,
+      outcome: 'done',
+      hits: 1,
+      summary: 'Finished in 1s, 1 result',
+      batch: { format: 'tool:sherlock', tool: 'Sherlock', fileName: 'sherlock alice', entities: [], relationships: [], unmapped: [], warnings: [] },
+    };
+    const rec2: any = { ...rec1, id: 'run-2', value: 'bob', startedAt: '2026-12-14T09:00:00.000Z' };
+    await saveToolRun(caseDir, rec1);
+    await saveToolRun(caseDir, rec2);
+
+    const listed = await listToolRuns(caseDir);
+    expect(listed.map((r) => r.id)).toEqual(['run-2', 'run-1']);
+
+    expect(await markToolRunAdded(caseDir, 'run-1')).toBe(true);
+    expect((await listToolRuns(caseDir)).find((r) => r.id === 'run-1')?.added).toBe(true);
+
+    expect(await deleteToolRun(caseDir, 'run-2')).toBe(true);
+    expect((await listToolRuns(caseDir)).map((r) => r.id)).toEqual(['run-1']);
+    await expect(saveToolRun(caseDir, { ...rec1, id: '../evil' })).rejects.toThrow(/Invalid tool run/);
+  });
+
+  it('runs a batch across selected entities, records history, marks added, and supports rerun', async () => {
+    vi.resetModules();
+    const saved: any[] = [];
+    const run = vi.fn(async (_id: string, input: string) => ({
+      ok: true,
+      value: input,
+      exitCode: 0,
+      stdout: `[+] GitHub: https://github.com/${input}\n`,
+      stderrTail: '',
+      timedOut: false,
+      cancelled: false,
+      durationMs: 500,
+      startedAt: '2026-12-14T09:10:00.000Z',
+    }));
+
+    vi.stubGlobal('window', {
+      electronAPI: {
+        tools: {
+          status: async () => ({ python: { found: true }, platform: 'darwin', tools: [{ id: 'sherlock', installed: true, version: '0.16' }] }),
+          onLog: () => () => {},
+          run,
+          listRuns: async () => saved,
+          saveRun: async (_cid: string, rec: any) => {
+            saved.unshift(rec);
+            return { ok: true };
+          },
+          markRunAdded: async (_cid: string, rid: string) => {
+            const hit = saved.find((s) => s.id === rid);
+            if (hit) hit.added = true;
+            return true;
+          },
+        },
+      },
+    });
+
+    const store = await import('@/services/tools/toolStore');
+    const spec = getToolSpec('sherlock')!;
+    const entities: any[] = [
+      { id: 'e1', type: 'account', name: '@alice', aliases: [], tags: [], attributes: {}, created_at: '', updated_at: '', markdownBody: '' },
+      { id: 'e2', type: 'account', name: '@bob', aliases: [], tags: [], attributes: {}, created_at: '', updated_at: '', markdownBody: '' },
+    ];
+
+    await store.runToolBatch(
+      spec,
+      entities.map((e) => ({ rawInput: e.name, entity: e })),
+      { caseId: 'case-batch' },
+    );
+
+    expect(run).toHaveBeenCalledTimes(2);
+    const t = store.toolState(store.getToolsState(), 'sherlock');
+    expect(t.result).toMatchObject({ caseId: 'case-batch', hits: 2, outcome: 'done' });
+    const history = store.caseToolRuns(store.getToolsState(), 'case-batch');
+    expect(history).toHaveLength(1);
+    expect(history[0].targets).toHaveLength(2);
+
+    store.markBatchAdded(t.result!.batch);
+    expect(store.caseToolRuns(store.getToolsState(), 'case-batch')[0].added).toBe(true);
+
+    await store.rerunToolRecord(history[0], entities);
+    expect(run).toHaveBeenCalledTimes(4);
   });
 });

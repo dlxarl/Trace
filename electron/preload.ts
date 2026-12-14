@@ -164,6 +164,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     uninstall: (id: string) => ipcRenderer.invoke('tools:uninstall', id),
     run: (id: string, input: string, runId: string) => ipcRenderer.invoke('tools:run', { id, input, runId }),
     cancel: (runId: string) => ipcRenderer.invoke('tools:cancel', runId),
+    pickFile: () => ipcRenderer.invoke('tools:pickFile'),
+    listRuns: (projectId: string) => ipcRenderer.invoke('tools:listRuns', projectId),
+    saveRun: (projectId: string, record: unknown) => ipcRenderer.invoke('tools:saveRun', projectId, record),
+    markRunAdded: (projectId: string, runId: string) => ipcRenderer.invoke('tools:markRunAdded', projectId, runId),
+    deleteRun: (projectId: string, runId: string) => ipcRenderer.invoke('tools:deleteRun', projectId, runId),
     onLog: (cb: (e: { runId: string; line: string; stream: string }) => void) => {
       const handler = (_: unknown, e: { runId: string; line: string; stream: string }) => cb(e);
       ipcRenderer.on('tools:log', handler);

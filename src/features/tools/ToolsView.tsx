@@ -1,46 +1,59 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, Download, LayoutGrid, Loader2, RefreshCw, Search } from 'lucide-react';
-import { EmptyState } from '@/components/common/EmptyState';
-import { SkeletonCards, SkeletonRows } from '@/components/common/Skeleton';
+import { Bot, Download, History, LayoutGrid, Loader2, RefreshCw, Search } from 'lucide-react';
 import type { ProjectData } from '@/types';
 import { TOOL_CATALOG, type ToolId, type ToolSpec } from '@/services/tools/catalog';
 import type { ImportBatch } from '@/services/import/types';
 import {
   cancelTool,
   cardStatus,
+  caseToolRuns,
   checkToolUpdates,
+  deleteCaseToolRun,
   installPython,
   installTool,
+  loadCaseToolRuns,
   refreshTools,
+  rerunToolRecord,
   runTool,
+  runToolBatch,
   toolState,
   uninstallTool,
   updateTool,
   useTools,
   type CardStatus,
+  type ToolRunRecord,
 } from '@/services/tools/toolStore';
 import type { LogLine } from '@/services/tools/toolLog';
+import { EmptyState } from '@/components/common/EmptyState';
+import { SkeletonCards, SkeletonRows } from '@/components/common/Skeleton';
 import { McpPanel, type McpStatus } from './McpPanel';
 import { Notice, ToolLogo } from './parts';
 import { ToolCard } from './ToolCard';
 import { ToolPanel } from './ToolPanel';
+import { ToolRunsList } from './ToolRunsList';
+
+export interface ToolLaunchRequest {
+  toolId: ToolId;
+  entityIds?: string[];
+  at: number;
+}
 
 interface ToolsViewProps {
   projectData: ProjectData | null;
   selectedEntityId?: string | null;
-  /** Show this tool with the selected entity filled in; `at` makes each request distinct. */
-  request?: { toolId: ToolId; at: number };
+  /** Show this tool with the selected entity(ies) filled in; `at` makes each request distinct. */
+  request?: ToolLaunchRequest;
   caseName: (id: string) => string;
   /** Hand a parsed run result to the import review dialog. */
   onReviewBatch: (batch: ImportBatch) => void;
 }
 
-type Selection = { kind: 'all' } | { kind: 'tool'; id: string } | { kind: 'mcp' };
+type Selection = { kind: 'all' } | { kind: 'runs' } | { kind: 'tool'; id: string } | { kind: 'mcp' };
 
 /**
- * Tools: external OSINT tools that run on this machine, plus the read-only MCP
- * server switch. Tool output never goes straight into the case: it is turned
- * into an import batch and reviewed first.
+ * Tools: external OSINT tools that run on this machine, per-case run history,
+ * and the read-only MCP server switch. Tool output never goes straight into the
+ * case: it is turned into an import batch and reviewed first.
  */
 export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntityId, request, caseName, onReviewBatch }) => {
   const desktop = !!window.electronAPI?.tools;
@@ -51,11 +64,20 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
   const [sel, setSel] = useState<Selection>(request ? { kind: 'tool', id: request.toolId } : { kind: 'all' });
   const [query, setQuery] = useState('');
 
+  const activeCaseId = projectData?.project.id;
+  const runs = caseToolRuns(tools, activeCaseId);
+
   useEffect(() => {
     refreshTools().catch((e) => console.warn('Could not read the tool status:', e));
     mcpApi?.status().then(setMcp, () => setMcp(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (activeCaseId) {
+      void loadCaseToolRuns(activeCaseId);
+    }
+  }, [activeCaseId]);
 
   useEffect(() => {
     if (request) setSel({ kind: 'tool', id: request.toolId });
@@ -68,12 +90,22 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
   };
 
   const installed = (id: string) => status?.tools.find((t) => t.id === id);
+  const isToolBusy = (id: ToolId) => !!toolState(tools, id).job;
+  const isToolInstalled = (id: ToolId) => !!installed(id)?.installed;
+
   const spec = sel.kind === 'tool' ? TOOL_CATALOG.find((t) => t.id === sel.id) : undefined;
   const q = query.trim().toLowerCase();
-  const matches = (t: ToolSpec) => !q || `${t.name} ${t.tagline} ${t.category} ${t.pip.package}`.toLowerCase().includes(q);
+  const matches = (t: ToolSpec) =>
+    !q || `${t.name} ${t.tagline} ${t.category} ${t.pip?.package ?? t.system?.bin ?? ''}`.toLowerCase().includes(q);
   const onComputer = TOOL_CATALOG.filter((t) => installed(t.id)?.installed);
   const available = TOOL_CATALOG.filter((t) => !installed(t.id)?.installed);
+  const pipInstalledCount = onComputer.filter((t) => !!t.pip).length;
   const updateCount = Object.keys(updates).length;
+
+  const handleRerun = (rec: ToolRunRecord) => {
+    setSel({ kind: 'tool', id: rec.toolId });
+    void rerunToolRecord(rec, projectData?.entities ?? []);
+  };
 
   const cards = (title: string, list: ToolSpec[]) =>
     list.length > 0 && (
@@ -100,7 +132,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
     <div className="h-full flex flex-col bg-[var(--t-bg)] text-[12px]">
       <div className="h-[32px] shrink-0 flex items-center gap-2 px-3 border-b border-[var(--t-border)] bg-[var(--t-panel)]">
         <span className="t-label">Tools</span>
-        <span className="text-[11px] text-zinc-500 truncate max-[1100px]:hidden">External OSINT tools run on this computer. You review results before they enter the case.</span>
+        <span className="text-[11px] text-zinc-500 truncate max-[1100px]:hidden">
+          External OSINT tools run on this computer. You review results before they enter the case.
+        </span>
         <div className="flex-1" />
         {status?.python.found && (
           <span className="font-mono text-[10.5px] whitespace-nowrap text-zinc-500" title={status.python.command}>
@@ -110,14 +144,26 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
         {status && !status.python.found && (
           <>
             <span className="text-[11px] whitespace-nowrap text-amber-400">Python not found</span>
-            <button type="button" className="t-btn !h-[22px]" disabled={python.busy} onClick={installPython} title="Download a portable Python 3.12 for TRACE (about 25 MB, checksum-verified, no admin rights)">
+            <button
+              type="button"
+              className="t-btn !h-[22px]"
+              disabled={python.busy}
+              onClick={installPython}
+              title="Download a portable Python 3.12 for TRACE (about 25 MB, checksum-verified, no admin rights)"
+            >
               {python.busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
               {python.busy ? 'Installing Python…' : 'Install Python'}
             </button>
           </>
         )}
-        {desktop && onComputer.length > 0 && (
-          <button type="button" className="t-btn !h-[22px] whitespace-nowrap" disabled={updateCheck.busy} onClick={checkToolUpdates} title="Asks PyPI about newer versions of the installed tools">
+        {desktop && pipInstalledCount > 0 && (
+          <button
+            type="button"
+            className="t-btn !h-[22px] whitespace-nowrap"
+            disabled={updateCheck.busy}
+            onClick={checkToolUpdates}
+            title="Asks PyPI about newer versions of the installed tools"
+          >
             <RefreshCw className={`w-3 h-3 ${updateCheck.busy ? 'animate-spin' : ''}`} />
             {updateCheck.busy ? 'Checking…' : 'Check for updates'}
           </button>
@@ -129,7 +175,15 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
           <ListRow active={sel.kind === 'all'} onClick={() => setSel({ kind: 'all' })}>
             <LayoutGrid className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             <span className="flex-1 truncate">All tools</span>
+            <span className="font-mono text-[10px] text-zinc-500 tabular-nums">{TOOL_CATALOG.length}</span>
           </ListRow>
+          {activeCaseId && (
+            <ListRow active={sel.kind === 'runs'} onClick={() => setSel({ kind: 'runs' })}>
+              <History className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+              <span className="flex-1 truncate">Run history</span>
+              {runs.length > 0 && <span className="font-mono text-[10px] text-zinc-500 tabular-nums">{runs.length}</span>}
+            </ListRow>
+          )}
           {mcpApi && (
             <ListRow active={sel.kind === 'mcp'} onClick={() => setSel({ kind: 'mcp' })}>
               <Bot className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -143,11 +197,23 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
             <>
               {onComputer.length > 0 && <ListHead title="Installed" />}
               {onComputer.map((t) => (
-                <ToolRow key={t.id} spec={t} status={cardStatus(tools, t.id)} active={spec?.id === t.id} onClick={() => setSel({ kind: 'tool', id: t.id })} />
+                <ToolRow
+                  key={t.id}
+                  spec={t}
+                  status={cardStatus(tools, t.id)}
+                  active={spec?.id === t.id}
+                  onClick={() => setSel({ kind: 'tool', id: t.id })}
+                />
               ))}
               {available.length > 0 && <ListHead title="Available" />}
               {available.map((t) => (
-                <ToolRow key={t.id} spec={t} status={cardStatus(tools, t.id)} active={spec?.id === t.id} onClick={() => setSel({ kind: 'tool', id: t.id })} />
+                <ToolRow
+                  key={t.id}
+                  spec={t}
+                  status={cardStatus(tools, t.id)}
+                  active={spec?.id === t.id}
+                  onClick={() => setSel({ kind: 'tool', id: t.id })}
+                />
               ))}
             </>
           )}
@@ -157,35 +223,75 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
           {(python.busy || python.error || python.log.length > 0) && <PythonPanel {...python} />}
           {sel.kind === 'mcp' && mcpApi ? (
             <McpPanel mcp={mcp} available onToggle={toggleMcp} />
+          ) : sel.kind === 'runs' ? (
+            <div className="max-w-[860px] px-5 py-4 space-y-3">
+              <div>
+                <h2 className="text-[15px] font-semibold text-zinc-50">Run history</h2>
+                <p className="text-zinc-400">
+                  Tool runs recorded for {activeCaseId ? `“${caseName(activeCaseId)}”` : 'the open case'}. Review past results again or re-run with
+                  one click.
+                </p>
+              </div>
+              <ToolRunsList
+                runs={runs}
+                showTool
+                isBusy={isToolBusy}
+                isInstalled={isToolInstalled}
+                onReview={onReviewBatch}
+                onRerun={handleRerun}
+                onDelete={(rec) => deleteCaseToolRun(rec.caseId, rec.id)}
+                onOpenTool={(id) => setSel({ kind: 'tool', id })}
+              />
+            </div>
           ) : spec ? (
             <ToolPanel
               key={`${spec.id}:${request?.at ?? ''}:${projectData?.project.id ?? ''}`}
               spec={spec}
               desktop={desktop}
+              platform={status?.platform}
               pythonFound={status?.python.found ?? true}
               installed={installed(spec.id)}
               newVersion={updates[spec.id]}
               state={toolState(tools, spec.id)}
               projectData={projectData}
               selectedEntityId={selectedEntityId}
+              initialEntityIds={request?.toolId === spec.id ? request.entityIds : undefined}
+              history={runs.filter((r) => r.toolId === spec.id)}
+              isToolBusy={isToolBusy}
+              isToolInstalled={isToolInstalled}
               caseName={caseName}
               onBack={() => setSel({ kind: 'all' })}
+              onRefresh={() => void refreshTools()}
               onInstall={() => installTool(spec)}
               onUpdate={() => updateTool(spec)}
               onUninstall={() => uninstallTool(spec)}
               onRun={(value, target) => runTool(spec, value, { target, caseId: projectData?.project.id })}
+              onRunBatch={(items) => runToolBatch(spec, items, { caseId: projectData?.project.id })}
+              onRerun={handleRerun}
+              onDeleteRun={(rec) => deleteCaseToolRun(rec.caseId, rec.id)}
               onCancel={() => cancelTool(spec)}
               onReview={onReviewBatch}
             />
           ) : (
             <div className="px-5 py-4 space-y-5">
               <div className="flex flex-wrap items-center gap-3">
-                <input className="t-input !w-[260px]" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${TOOL_CATALOG.length} tools…`} spellCheck={false} aria-label="Search tools" />
+                <input
+                  className="t-input !w-[260px]"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={`Search ${TOOL_CATALOG.length} tools…`}
+                  spellCheck={false}
+                  aria-label="Search tools"
+                />
                 {updateCheck.error ? (
                   <span className="text-[11.5px] text-[var(--t-danger)]">{updateCheck.error}</span>
                 ) : (
                   updateCheck.checkedAt && (
-                    <span className="text-[11.5px] text-zinc-400">{updateCount === 0 ? 'All installed tools are up to date' : `${updateCount} update${updateCount === 1 ? '' : 's'} available`}</span>
+                    <span className="text-[11.5px] text-zinc-400">
+                      {updateCount === 0
+                        ? 'All installed tools are up to date'
+                        : `${updateCount} update${updateCount === 1 ? '' : 's'} available`}
+                    </span>
                   )
                 )}
                 {!desktop && <span className="text-[11.5px] text-zinc-400">Tools can be installed and run in the desktop app.</span>}
@@ -200,7 +306,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
                     <EmptyState
                       icon={<Search />}
                       title={`No tools match “${query.trim()}”`}
-                      description="Search by tool name, category, or PyPI package."
+                      description="Search by tool name, category, or package."
                       actions={
                         <button type="button" onClick={() => setQuery('')} className="t-btn">
                           Clear search
@@ -224,7 +330,10 @@ const PythonPanel: React.FC<{ busy: boolean; error: string; log: LogLine[] }> = 
     {error && <Notice tone="error">{error}</Notice>}
     <div className="max-h-[140px] overflow-y-auto rounded-[3px] border border-[var(--t-border)] bg-[var(--t-code-bg)] px-2.5 py-2 font-mono text-[11px] leading-[1.55] select-text">
       {log.map((l, i) => (
-        <div key={i} className={l.stream === 'stderr' ? 'text-rose-300/80' : l.stream === 'info' ? 'text-[var(--t-accent)]' : 'text-zinc-400'}>
+        <div
+          key={i}
+          className={l.stream === 'stderr' ? 'text-rose-300/80' : l.stream === 'info' ? 'text-[var(--t-accent-strong)]' : 'text-zinc-400'}
+        >
           {l.line}
         </div>
       ))}
@@ -243,7 +352,9 @@ const ListRow: React.FC<{ active: boolean; onClick: () => void; children: React.
     type="button"
     onClick={onClick}
     aria-current={active || undefined}
-    className={`w-full h-[30px] flex items-center gap-2 px-3 text-left ${active ? 'bg-[var(--t-active)] text-zinc-100' : 'text-zinc-300 hover:bg-[var(--t-hover)]'}`}
+    className={`w-full h-[30px] flex items-center gap-2 px-3 text-left ${
+      active ? 'bg-[var(--t-active)] text-zinc-100' : 'text-zinc-300 hover:bg-[var(--t-hover)]'
+    }`}
   >
     {children}
   </button>

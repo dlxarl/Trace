@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { TOOL_CATALOG, buildToolArgs, getToolSpec, normaliseToolInput } from '../services/tools/catalog';
-import { parseHoleheHits, parseSiteUrlHits, toolOutputToBatch } from '../services/tools/parsers';
+import { parseHoleheHits, parseSiteUrlHits, mergeImportBatches, toolOutputToBatch } from '../services/tools/parsers';
+import { TOR_PROXY_URL } from '../services/tools/proxy';
 import { planImport, buildImportRecords } from '../services/import/plan';
 import { ToolManager } from '../../electron/tools';
 import { createMcpHandler, DISABLED_MESSAGE } from '../mcp/server';
@@ -41,8 +42,19 @@ Github : https://github.com/megadose/holehe
 `;
 
 describe('tool catalog', () => {
-  it('has the marketplace tools with pip packages', () => {
-    expect(TOOL_CATALOG.map((t) => t.id)).toEqual(['sherlock', 'maigret', 'holehe', 'ignorant', 'dnsrecon', 'dnstwist']);
+  it('has the marketplace tools with pip packages or system binaries', () => {
+    expect(TOOL_CATALOG.map((t) => t.id)).toEqual([
+      'sherlock',
+      'maigret',
+      'social-analyzer',
+      'holehe',
+      'ignorant',
+      'whoisit',
+      'dnsrecon',
+      'dnstwist',
+      'waymore',
+      'exiftool',
+    ]);
     expect(getToolSpec('rm')).toBeUndefined();
   });
 
@@ -54,11 +66,31 @@ describe('tool catalog', () => {
     expect(normaliseToolInput('email', 'Ann@Example.COM')).toEqual({ ok: true, value: 'ann@example.com' });
     expect(normaliseToolInput('email', '-x@example.com').ok).toBe(false);
     expect(normaliseToolInput('email', 'nope').ok).toBe(false);
+    expect(normaliseToolInput('domain_or_ip', 'https://Example.COM:8443/path')).toEqual({ ok: true, value: 'example.com' });
+    expect(normaliseToolInput('domain_or_ip', '93.184.216.34')).toEqual({ ok: true, value: '93.184.216.34' });
+    expect(normaliseToolInput('domain_or_ip', '2606:4700:4700::1111')).toEqual({ ok: true, value: '2606:4700:4700::1111' });
+    for (const bad of ['', '-1.1.1.1', '999.1.1.1', 'localhost', '--proxy']) {
+      expect(normaliseToolInput('domain_or_ip', bad).ok, bad).toBe(false);
+    }
+    expect(normaliseToolInput('file', '"/tmp/evidence photo.jpg"')).toEqual({ ok: true, value: '/tmp/evidence photo.jpg' });
+    expect(normaliseToolInput('file', 'file:///Users/alice/doc%201.pdf')).toEqual({ ok: true, value: '/Users/alice/doc 1.pdf' });
+    for (const bad of ['', '-overwrite_original', 'relative/file.jpg', '/tmp/a\nb.jpg']) {
+      expect(normaliseToolInput('file', bad).ok, bad).toBe(false);
+    }
   });
 
   it('builds argv with the input last and never as a flag', () => {
-    for (const t of TOOL_CATALOG.filter((t) => t.input.kind !== 'phone')) expect(buildToolArgs(t, 'value').at(-1)).toBe('value');
-    for (const t of TOOL_CATALOG) expect(buildToolArgs(t, t.input.kind === 'phone' ? '+1 2025550123' : 'value').filter((a) => a.startsWith('-')).every((a) => /^--?[a-zA-Z-]+$/.test(a))).toBe(true);
+    const sampleFor = (kind: string) => (kind === 'phone' ? '+1 2025550123' : kind === 'file' ? '/tmp/photo.jpg' : 'value');
+    for (const t of TOOL_CATALOG.filter((t) => t.input.kind !== 'phone')) {
+      expect(buildToolArgs(t, sampleFor(t.input.kind)).at(-1)).toBe(sampleFor(t.input.kind));
+    }
+    for (const t of TOOL_CATALOG) {
+      expect(
+        buildToolArgs(t, sampleFor(t.input.kind))
+          .filter((a) => a.startsWith('-'))
+          .every((a) => /^--?[a-zA-Z-]+$/.test(a)),
+      ).toBe(true);
+    }
     expect(buildToolArgs(getToolSpec('holehe')!, 'a@b.co')).toContain('-NP'); // no password-recovery probes
   });
 });
@@ -311,5 +343,178 @@ describe('new catalog tools', () => {
     expect(b.entities.length).toBe(301);
     expect(b.unmapped.length).toBe(150);
     expect(b.warnings.some((w) => /300/.test(w))).toBe(true);
+  });
+
+  it('parses social-analyzer JSON profiles and OpenGraph metadata, skipping bad hits', () => {
+    const out = JSON.stringify({
+      detected: [
+        {
+          country: 'United States',
+          language: 'English',
+          link: 'https://github.com/torvalds',
+          rate: '%100.0',
+          status: 'good',
+          title: 'torvalds (Linus Torvalds) · GitHub',
+          type: 'Programming',
+          metadata: [
+            { property: 'og:site_name', content: 'GitHub' },
+            { property: 'og:description', content: 'torvalds has 13 repositories available.' },
+          ],
+        },
+        { link: 'https://bad.example/torvalds', status: 'bad', rate: '%0.0' },
+      ],
+    });
+    const b = toolOutputToBatch(getToolSpec('social-analyzer')!, { value: 'torvalds' }, out);
+    expect(b.entities).toHaveLength(2);
+    expect(b.entities[1]).toMatchObject({
+      type: 'account',
+      name: 'torvalds (GitHub)',
+      source_url: 'https://github.com/torvalds',
+      attributes: {
+        platform: 'GitHub',
+        username: 'torvalds',
+        match_rate: '%100.0',
+        bio: 'torvalds has 13 repositories available.',
+      },
+    });
+    expect(b.relationships[0]).toMatchObject({ type: 'has_account', status: 'candidate' });
+  });
+
+  it('parses whoisit RDAP JSON for both domains and IP addresses', () => {
+    const domainRdap = JSON.stringify({
+      handle: '2336799_DOMAIN_COM-VRSN',
+      name: 'EXAMPLE.COM',
+      type: 'domain',
+      registration_date: '1995-08-14T04:00:00+00:00',
+      expiration_date: '2027-08-13T04:00:00+00:00',
+      url: 'https://rdap.verisign.com/com/v1/domain/example.com',
+      dnssec: true,
+      nameservers: ['ELLIOTT.NS.CLOUDFLARE.COM', 'HERA.NS.CLOUDFLARE.COM'],
+      nameserver_ips: { 'ELLIOTT.NS.CLOUDFLARE.COM': ['162.159.44.228'] },
+      entities: {
+        registrar: [{ handle: '376', name: 'RESERVED-Internet Assigned Numbers Authority' }],
+      },
+    });
+    const db = toolOutputToBatch(getToolSpec('whoisit')!, { value: 'example.com' }, domainRdap);
+    expect(db.entities.map((e) => `${e.type}:${e.name}`)).toEqual([
+      'domain:example.com',
+      'domain:elliott.ns.cloudflare.com',
+      'ip:162.159.44.228',
+      'domain:hera.ns.cloudflare.com',
+      'organization:RESERVED-Internet Assigned Numbers Authority',
+    ]);
+    expect(db.relationships.map((r) => r.type)).toContain('registered_with');
+    expect(db.relationships.map((r) => r.type)).toContain('uses_nameserver');
+
+    const ipRdap = JSON.stringify({
+      handle: '1.1.1.0 - 1.1.1.255',
+      name: 'APNIC-LABS',
+      type: 'ip network',
+      rir: 'apnic',
+      url: 'https://rdap.apnic.net/ip/1.1.1.0/24',
+      description: ['APNIC and Cloudflare DNS Resolver project'],
+      entities: {
+        administrative: [
+          {
+            handle: 'AIC3-AP',
+            name: 'APNICRANDNET Infrastructure Contact',
+            kind: 'group',
+            emails: ['research@apnic.net'],
+            phones: ['+61 7 3858 3100'],
+          },
+        ],
+      },
+    });
+    const ib = toolOutputToBatch(getToolSpec('whoisit')!, { value: '1.1.1.1' }, ipRdap);
+    const names = ib.entities.map((e) => `${e.type}:${e.name}`);
+    expect(names).toContain('ip:1.1.1.1');
+    expect(names).toContain('organization:APNIC-LABS');
+    expect(names).toContain('organization:APNICRANDNET Infrastructure Contact');
+    expect(names).toContain('email:research@apnic.net');
+    expect(names).toContain('phone:+61 7 3858 3100');
+  });
+
+  it('parses waymore streamed URLs into subdomains, archived documents, and endpoints', () => {
+    const out = [
+      'https://example.com/',
+      'https://api.example.com/v1/users',
+      'https://docs.example.com/reports/q4-audit.pdf',
+      'https://other-domain.org/ignored',
+    ].join('\n');
+    const b = toolOutputToBatch(getToolSpec('waymore')!, { value: 'example.com' }, out);
+    const names = b.entities.map((e) => `${e.type}:${e.name}`);
+    expect(names).toContain('domain:api.example.com');
+    expect(names).toContain('domain:docs.example.com');
+    expect(names).toContain('website:https://api.example.com/v1/users');
+    expect(names).toContain('document:https://docs.example.com/reports/q4-audit.pdf');
+    expect(names.some((n) => n.includes('other-domain.org'))).toBe(false);
+  });
+
+  it('parses exiftool JSON into document metadata, GPS location, author, device, and contacts', () => {
+    const out = JSON.stringify([
+      {
+        SourceFile: '/tmp/field-photo.jpg',
+        FileType: 'JPEG',
+        MIMEType: 'image/jpeg',
+        Make: 'Apple',
+        Model: 'iPhone 15 Pro',
+        Artist: 'Elena Rostova',
+        GPSLatitude: 51.507351,
+        GPSLongitude: -0.127758,
+        GPSAltitude: 24.4,
+        Copyright: 'Contact press@osint-lab.org or https://osint-lab.org/press',
+      },
+    ]);
+    const b = toolOutputToBatch(getToolSpec('exiftool')!, { value: '/tmp/field-photo.jpg' }, out);
+    const names = b.entities.map((e) => `${e.type}:${e.name}`);
+    expect(names).toContain('document:field-photo.jpg');
+    expect(names).toContain('location:51.507351, -0.127758');
+    expect(names).toContain('person:Elena Rostova');
+    expect(names).toContain('smartphone:Apple iPhone 15 Pro');
+    expect(names).toContain('email:press@osint-lab.org');
+    expect(names).toContain('website:https://osint-lab.org/press');
+  });
+
+  it('merges multiple single-target batches without key collisions and deduplicates shared hits', () => {
+    const spec = getToolSpec('sherlock')!;
+    const b1 = toolOutputToBatch(spec, { value: 'alice' }, '[+] GitHub: https://github.com/alice\n');
+    const b2 = toolOutputToBatch(spec, { value: 'bob' }, '[+] GitHub: https://github.com/bob\n');
+    const merged = mergeImportBatches(spec, [b1, b2]);
+    expect(merged.entities.map((e) => e.name)).toEqual(['alice', 'alice (GitHub)', 'bob', 'bob (GitHub)']);
+    expect(new Set(merged.entities.map((e) => e.key)).size).toBe(4);
+    expect(merged.relationships).toHaveLength(2);
+  });
+
+  it.skipIf(process.platform === 'win32')('runs system binary exiftool offline even when Tor proxy is active without logging outbound traffic', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-exif-'));
+    try {
+      const sysBinDir = path.join(dir, 'sysbin');
+      fs.mkdirSync(sysBinDir, { recursive: true });
+      const sampleFile = path.join(dir, 'sample.jpg');
+      fs.writeFileSync(sampleFile, 'fake-jpeg');
+      fs.writeFileSync(
+        path.join(sysBinDir, 'exiftool'),
+        `#!/bin/sh\nif [ "$1" = "-ver" ]; then echo "12.99"; exit 0; fi\necho '[{"SourceFile":"'"$3"'","FileType":"JPEG","Artist":"Test Author"}]'\n`,
+        { mode: 0o755 },
+      );
+      const outbound: { tool: string; via: string }[] = [];
+      const mgr = new ToolManager(
+        path.join(dir, 'tools'),
+        path.join(dir, 'py'),
+        () => ({ mode: 'tor', url: TOR_PROXY_URL, allowDirectTools: false }),
+        (e) => outbound.push(e),
+        [sysBinDir],
+      );
+      await mgr.probeSystemTools();
+      const st = mgr.status().find((t) => t.id === 'exiftool');
+      expect(st).toMatchObject({ installed: true, version: '12.99', system: true });
+      const res: any = await mgr.run('exiftool', sampleFile, 'exif-run-1', () => {});
+      expect(res.ok).toBe(true);
+      expect(outbound).toEqual([]);
+      const batch = toolOutputToBatch(getToolSpec('exiftool')!, { value: res.value }, res.stdout);
+      expect(batch.entities.map((e) => e.name)).toContain('Test Author');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

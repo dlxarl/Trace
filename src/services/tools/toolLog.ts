@@ -10,6 +10,11 @@ export interface LogLine {
 export function isFinding(tool: ToolId, { line, stream }: LogLine): boolean {
   if (stream !== 'stdout') return false;
   if (tool === 'dnsrecon') return /^\[\*\]\s+(A|AAAA|NS|MX|CNAME)\s+\S+\s+\S/.test(line);
+  if (tool === 'waymore') return /^https?:\/\/\S+/i.test(line.trim());
+  if (tool === 'social-analyzer') return /"link"\s*:\s*"https?:\/\//.test(line);
+  if (tool === 'whoisit') return /"(name|handle|nameservers|email|emails|tel|phones|rir)"\s*:/.test(line);
+  if (tool === 'exiftool') return /"(Author|Artist|Creator|GPSLatitude|GPSLongitude|Make|Model|Software|CreateDate|Producer)"\s*:/.test(line);
+  if (tool === 'dnstwist') return /"domain"\s*:/.test(line) && !/"\*original"/.test(line);
   return /^\[\+\]\s+\S/.test(line);
 }
 
