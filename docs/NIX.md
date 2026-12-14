@@ -63,12 +63,22 @@ In the dev shell `ELECTRON_SKIP_BINARY_DOWNLOAD` and `ELECTRON_OVERRIDE_DIST_PAT
 
 ### When `package-lock.json` changes
 
-`nix/package.nix` pins the npm dependencies with `npmDepsHash`. After changing dependencies:
+`nix/package.nix` pins the npm dependencies with `npmDepsHash`. Any change to `package-lock.json` makes it out of date, including a new version number.
 
-1. set `npmDepsHash = lib.fakeHash;`
-2. run `nix build`; it fails and prints `got: sha256-…`
-3. paste that hash into `npmDepsHash` and build again.
+You do not need Nix for this. On a pull request the **Nix update** workflow computes the hash, commits it to the branch and starts the **Nix** checks again. Run `git pull` before you push more commits.
 
-The **Nix** GitHub workflow prints the new hash as an error annotation when it is out of date.
+GitHub may also list runs for that commit that wait for approval. They are duplicates, so you can ignore them.
 
-Update nixpkgs with `nix flake update`. `flake.nix` uses `electron_43`: nixpkgs marks Electron 41 (the version in `package.json`) end-of-life and refuses to build it. Keep `electronFor` on the oldest Electron that nixpkgs still supports, and move it together with `package.json` when Electron is upgraded.
+Pull requests from forks cannot be changed by the workflow. There the **Nix** workflow prints the new hash as an error annotation; paste it into `npmDepsHash`. With Nix installed you can also compute it:
+
+```bash
+nix run --inputs-from . nixpkgs#prefetch-npm-deps -- package-lock.json
+```
+
+### Updating nixpkgs
+
+On the first day of each month the **Nix update** workflow opens a pull request with a new `flake.lock`. To get one sooner, run it from the Actions tab. By hand it is `nix flake update`.
+
+To open that pull request, the workflow needs **Settings → Actions → General → Allow GitHub Actions to create and approve pull requests**. Without it the workflow still pushes the branch `bot/flake-lock`, then fails with a link to open the pull request yourself.
+
+`flake.nix` uses `electron_43`: nixpkgs marks Electron 41 (the version in `package.json`) end-of-life and refuses to build it. Keep `electronFor` on the oldest Electron that nixpkgs still supports, and move it together with `package.json` when Electron is upgraded.

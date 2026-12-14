@@ -1,0 +1,120 @@
+name: Nix update
+
+# Keeps the two pinned values of the Nix package current, so no one needs Nix on
+# their own machine:
+#   - on a pull request: npmDepsHash in nix/package.nix, after package-lock.json changed
+#   - once a month: flake.lock, as a pull request
+#
+# "compute" runs Nix with a read-only token. "apply" can write, but runs only
+# git and gh. Pull requests from forks get a read-only token, so they are
+# skipped; there nix.yml prints the hash to paste.
+
+on:
+  pull_request:
+    paths: ['package-lock.json', 'flake.lock', 'nix/package.nix', '.github/workflows/nix-update.yml']
+  schedule:
+    - cron: '17 6 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-update-${{ github.event.pull_request.number || 'flake-lock' }}
+  cancel-in-progress: true
+
+jobs:
+  compute:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.compute.outputs.changed }}
+      hash: ${{ steps.compute.outputs.hash }}
+      lock: ${{ steps.compute.outputs.lock }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Update flake.lock
+        if: github.event_name != 'pull_request'
+        run: nix flake update
+
+      - name: Compute npmDepsHash
+        id: compute
+        run: |
+          set -euo pipefail
+          hash=$(nix run --inputs-from . nixpkgs#prefetch-npm-deps -- package-lock.json)
+          if ! grep -qxE 'sha256-[A-Za-z0-9+/]{43}=' <<<"$hash"; then
+            echo "::error::Unexpected output from prefetch-npm-deps: $hash"
+            exit 1
+          fi
+          sed -i -E "s|(npmDepsHash = \")[^\"]*\"|\1$hash\"|" nix/package.nix
+          grep -qF "npmDepsHash = \"$hash\"" nix/package.nix
+          git diff --stat
+          {
+            if git diff --quiet; then echo "changed=false"; else echo "changed=true"; fi
+            echo "hash=$hash"
+            echo "lock<<END_OF_LOCK"
+            cat flake.lock
+            echo "END_OF_LOCK"
+          } >> "$GITHUB_OUTPUT"
+
+  apply:
+    needs: compute
+    if: needs.compute.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write # start nix.yml: after a push with GITHUB_TOKEN it would wait for approval
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HASH: ${{ needs.compute.outputs.hash }}
+      LOCK: ${{ needs.compute.outputs.lock }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.event.repository.default_branch }}
+
+      - name: Write the new values
+        run: |
+          set -euo pipefail
+          sed -i -E "s|(npmDepsHash = \")[^\"]*\"|\1$HASH\"|" nix/package.nix
+          printf '%s\n' "$LOCK" > flake.lock
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add nix/package.nix flake.lock
+
+      - name: Commit to the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          git commit -m 'build(nix): update npmDepsHash'
+          git push origin "HEAD:refs/heads/$BRANCH"
+          gh workflow run nix.yml --ref "$BRANCH"
+
+      - name: Open or update the flake.lock pull request
+        if: github.event_name != 'pull_request'
+        env:
+          BRANCH: bot/flake-lock
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git commit -m 'build(nix): update flake.lock'
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+          gh workflow run nix.yml --ref "$BRANCH"
+          if [ -n "$(gh pr list --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[].number')" ]; then
+            echo "The open pull request now has the new flake.lock."
+            exit 0
+          fi
+          if ! gh pr create --head "$BRANCH" --base "$BASE" \
+            --title 'build(nix): update flake.lock' \
+            --body 'Monthly update of nixpkgs. Merge it when the Nix checks pass. If the build refuses Electron as end-of-life, move `electronFor` in `flake.nix` (see docs/NIX.md).'; then
+            echo "::error::Could not open the pull request. Allow it in Settings → Actions → General → Workflow permissions, or open it by hand: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BASE...$BRANCH?expand=1"
+            exit 1
+          fi
