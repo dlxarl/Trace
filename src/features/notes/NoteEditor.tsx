@@ -3,17 +3,21 @@ import { Note, ProjectData } from '@/types';
 import { MarkdownEditor } from '@/components/common/MarkdownEditor';
 import { ChipInput, EditorLayout, Field, FormSection } from '@/components/common/EditorForm';
 import { useEditorDraft } from '@/hooks/useEditorDraft';
+import { draftKey } from '@/services/drafts';
 
 interface NoteEditorProps {
   note: Note;
   projectData: ProjectData;
-  onSave: (note: Note, opts?: { auto?: boolean }) => void;
+  /** Rejects when the record was not written. */
+  onSave: (note: Note, opts: { auto: boolean }) => Promise<void>;
+  /** The record as stored now; null when it was deleted. */
+  onLoad: () => Promise<Note | null>;
   onDelete: (noteId: string) => void;
   onOpenEntity: (entityId: string) => void;
 }
 
-export const NoteEditor: React.FC<NoteEditorProps> = ({ note, projectData, onSave, onDelete, onOpenEntity }) => {
-  const { draft, isDirty, canSave, update, save } = useEditorDraft(note, { onSave });
+export const NoteEditor: React.FC<NoteEditorProps> = ({ note, projectData, onSave, onLoad, onDelete, onOpenEntity }) => {
+  const { draft, isDirty, canSave, update, save } = useEditorDraft(note, { draftKey: draftKey(projectData.project.id, 'note', note.id), onSave, load: onLoad });
   const knownTags = useMemo(() => [...new Set(projectData.notes.flatMap((n) => n.tags))].sort(), [projectData.notes]);
 
   return (

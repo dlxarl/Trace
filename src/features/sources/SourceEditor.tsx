@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { showInFileManager } from '@/utils/fileManager';
 import { EditorLayout, Field, FieldGrid, FormSection } from '@/components/common/EditorForm';
 import { useEditorDraft } from '@/hooks/useEditorDraft';
+import { draftKey } from '@/services/drafts';
 import {
   ProjectData,
   Source,
@@ -38,7 +39,10 @@ interface SourceEditorProps {
   source: Source;
   projectId?: string;
   projectData: ProjectData;
-  onSave: (source: Source, opts?: { auto?: boolean }) => void;
+  /** Rejects when the record was not written. */
+  onSave: (source: Source, opts: { auto: boolean }) => Promise<void>;
+  /** The record as stored now; null when it was deleted. */
+  onLoad: () => Promise<Source | null>;
   onDelete: (sourceId: string) => void;
   onOpenRelationship: (relId: string) => void;
   onOpenEntity: (entityId: string) => void;
@@ -51,13 +55,14 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
   projectId,
   projectData,
   onSave,
+  onLoad,
   onDelete,
   onOpenRelationship,
   onOpenEntity,
   isQuickPinned,
   onToggleQuickPin,
 }) => {
-  const { draft, isDirty, canSave, update, save, commit } = useEditorDraft(source, { onSave });
+  const { draft, isDirty, canSave, update, save, commit } = useEditorDraft(source, { draftKey: draftKey(projectData.project.id, 'source', source.id), onSave, load: onLoad });
 
   // ── Evidence: preserved copies, verification, archive lookup ──────────────
   const evidenceApi = typeof window !== 'undefined' ? window.electronAPI?.evidence : undefined;

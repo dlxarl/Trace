@@ -9,6 +9,7 @@ import { readImportSelection } from './caseFiles';
 import { CloudFilesError, createCaseQueue, ensureLocal, exists, listCases, readCase, readText, waitingReads } from './caseReader';
 import { detectCloudService } from './cloudStorage';
 import { capturePage } from './capturePage';
+import { createCloseGuard, SAVE_TIMEOUT_MS } from './closeGuard';
 import { ocrEvidenceCapture, readProjectCaptureTexts, runOfflineOcr, saveOcrText } from './captureText';
 import { appendEvidenceLog, checkCustody, logCapture, logImport } from './evidenceLog';
 import { evidencePath, importEvidenceFiles, listEvidenceFiles, verifyCapture, writeCapture } from './evidenceStore';
@@ -121,6 +122,46 @@ const CHROME = {
 };
 const chrome = () => (nativeTheme.shouldUseDarkColors ? CHROME.dark : CHROME.light);
 
+/** Pages that can save their edits when asked. A page that never loaded has none. */
+const canSaveEdits = new Set<number>();
+
+const closeGuard = createCloseGuard<BrowserWindow>({
+  requestSave: (win) => {
+    const page = win.webContents;
+    if (page.isCrashed() || !canSaveEdits.has(page.id)) return Promise.resolve(0);
+    return new Promise((resolve) => {
+      const done = (unsaved: number | null) => {
+        clearTimeout(timer);
+        ipcMain.removeListener('edits:saved', onSaved);
+        page.removeListener('destroyed', onGone);
+        page.removeListener('render-process-gone', onGone);
+        resolve(unsaved);
+      };
+      const onSaved = (event: Electron.IpcMainEvent, unsaved: unknown) => {
+        if (event.sender === page) done(typeof unsaved === 'number' ? unsaved : null);
+      };
+      const onGone = () => done(0);
+      const timer = setTimeout(() => done(null), SAVE_TIMEOUT_MS);
+      ipcMain.on('edits:saved', onSaved);
+      page.once('destroyed', onGone);
+      page.once('render-process-gone', onGone);
+      page.send('edits:save');
+    });
+  },
+  confirmLoss: async (win, unsaved) => {
+    if (win.isDestroyed()) return true;
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['Keep Open', 'Close Without Saving'],
+      defaultId: 0,
+      cancelId: 0,
+      message: unsaved === null ? 'Trace is still saving your changes.' : unsaved === 1 ? 'One change is not saved.' : `${unsaved} changes are not saved.`,
+      detail: 'If you close now, these changes are lost.',
+    });
+    return response === 1;
+  },
+});
+
 function createWindow() {
   const iconPath = path.join(__dirname, '../build/icon.png');
   const isMac = process.platform === 'darwin';
@@ -148,6 +189,15 @@ function createWindow() {
       contextIsolation: true,
       sandbox: false,
     },
+  });
+
+  const win = mainWindow;
+  win.on('close', (event) => {
+    if (closeGuard.isCleared(win)) return;
+    event.preventDefault();
+    void closeGuard.clear(win).then((ok) => {
+      if (ok && !win.isDestroyed()) win.close();
+    });
   });
 
   // Track and notify renderer of macOS full-screen state
@@ -242,6 +292,15 @@ app.whenReady().then(() => {
 
 let readyToQuit = false;
 app.on('before-quit', (event) => {
+  // First the edits still in the window; only then stop everything else.
+  const waiting = BrowserWindow.getAllWindows().filter((w) => w === mainWindow && !w.isDestroyed() && !closeGuard.isCleared(w));
+  if (waiting.length > 0) {
+    event.preventDefault();
+    void closeGuard.clear(waiting[0]).then((ok) => {
+      if (ok) app.quit();
+    });
+    return;
+  }
   toolManager?.cancelAll();
   openReads.forEach((r) => r.abort(new Error('Closing')));
   if (!readyToQuit && (caseQueue.busy() || waitingReads() > 0)) {
@@ -990,6 +1049,11 @@ function setupIpcHandlers() {
   });
 
   // Window State & Platform
+  ipcMain.on('edits:canSave', (event, can: unknown) => {
+    if (can === true) canSaveEdits.add(event.sender.id);
+    else canSaveEdits.delete(event.sender.id);
+  });
+
   ipcMain.handle('window:isFullScreen', () => mainWindow?.isFullScreen() || false);
   ipcMain.handle('app:getPlatform', () => process.platform);
   ipcMain.handle('app:getVersion', () => app.getVersion());
