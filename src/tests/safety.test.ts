@@ -237,5 +237,7 @@ describe('diff and preferences', () => {
     expect(parsePreferences(null).autosave).toBe(true);
     expect(parsePreferences({ autosave: false }).autosave).toBe(false);
     expect(parsePreferences({ autosave: 'no' }).autosave).toBe(true);
+    expect(parsePreferences({ graphLayout: 'concentric', hoverGlow: false })).toMatchObject({ graphLayout: 'concentric', hoverGlow: false });
+    expect(parsePreferences({ graphLayout: 'cose' }).graphLayout).toBe('force'); // unknown names fall back
   });
 });

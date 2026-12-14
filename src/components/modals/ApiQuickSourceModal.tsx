@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { describeSaveError } from '@/services/saveErrors';
 import { Dialog } from '@/components/common/Dialog';
 import { Entity, QuickSource } from '@/types';
 import { safeUrlPathname } from '@/utils/url';
@@ -57,6 +58,7 @@ export const ApiQuickSourceModal: React.FC<ApiQuickSourceModalProps> = ({
   const [linkMode, setLinkMode] = useState<'source' | 'note' | 'attribute'>('source');
   const [attributeKey, setAttributeKey] = useState<string>('api_data');
   const [linkSuccess, setLinkSuccess] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
 
   useEffect(() => {
@@ -75,6 +77,7 @@ export const ApiQuickSourceModal: React.FC<ApiQuickSourceModalProps> = ({
       setBody(quickSource.body || '{\n  \n}');
       setResponse(quickSource.lastResponse ?? null);
       setLinkSuccess(null);
+      setLinkError(null);
       if (entities.length > 0 && !selectedEntityId) {
         setSelectedEntityId(entities[0].id);
       }
@@ -211,8 +214,9 @@ export const ApiQuickSourceModal: React.FC<ApiQuickSourceModalProps> = ({
         setLinkSuccess(`Saved attribute "${attributeKey}" on "${targetEntity.name}"`);
       }
       setTimeout(() => setLinkSuccess(null), 3500);
-    } catch (err: any) {
-      alert(`Failed to link: ${err.message}`);
+    } catch (err) {
+      setLinkSuccess(null);
+      setLinkError(`Not linked. ${describeSaveError(err)}`);
     }
   };
 
@@ -426,6 +430,11 @@ export const ApiQuickSourceModal: React.FC<ApiQuickSourceModalProps> = ({
                     <Link2 className="w-3.5 h-3.5 text-[var(--t-accent-strong)]" />
                     <span>Link result to entity</span>
                   </div>
+                  {linkError && (
+                    <span role="alert" className="text-[11px] text-rose-400 font-medium">
+                      {linkError}
+                    </span>
+                  )}
                   {linkSuccess && (
                     <span className="text-[11px] text-emerald-400 font-medium inline-flex items-center gap-1">
                       <Check className="w-3 h-3" />

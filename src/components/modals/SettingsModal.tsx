@@ -23,6 +23,7 @@ import { NetworkSection } from './NetworkSection';
 import { usePreferences, setPreferences } from '@/services/preferences';
 import { useReleaseNotes } from '@/services/updates/useReleaseNotes';
 import type { ProjectSummary, StorageUsage, Workspace } from '@/types';
+import { GRAPH_LAYOUTS } from '@/features/graph/GraphLayoutSwitch';
 import { formatBytes } from '@/utils/format';
 import { useTheme, type ThemeMode } from '@/services/theme';
 import { checkForUpdates, RELEASES_PAGE_URL, type UpdateCheckResult } from '@/services/updates/updateChecker';
@@ -71,18 +72,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   loadStorageUsage,
   onDeleteProject,
 }) => {
-  const [physicsBounce, setPhysicsBounce] = useState<boolean>(() => {
-    return localStorage.getItem('trace_settings_physics') !== 'false';
-  });
-  const [defaultLayout, setDefaultLayout] = useState<string>(() => {
-    return localStorage.getItem('trace_settings_layout') || 'cose';
-  });
-  const [auraGlow, setAuraGlow] = useState<boolean>(() => {
-    return localStorage.getItem('trace_settings_aura') !== 'false';
-  });
   const [resetConfirm, setResetConfirm] = useState(false);
   const { mode: themeMode, setMode: setThemeMode } = useTheme();
-  const { autosave } = usePreferences();
+  const { autosave, graphLayout, hoverGlow } = usePreferences();
   const [tab, setTab] = useState<SettingsTab>('general');
   const [updateState, setUpdateState] = useState<'idle' | 'checking'>('idle');
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
@@ -103,23 +95,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useDialogA11y(isOpen, onClose, dialogRef);
 
   if (!isOpen) return null;
-
-  const handlePhysicsToggle = () => {
-    const next = !physicsBounce;
-    setPhysicsBounce(next);
-    localStorage.setItem('trace_settings_physics', String(next));
-  };
-
-  const handleAuraToggle = () => {
-    const next = !auraGlow;
-    setAuraGlow(next);
-    localStorage.setItem('trace_settings_aura', String(next));
-  };
-
-  const handleLayoutChange = (layout: string) => {
-    setDefaultLayout(layout);
-    localStorage.setItem('trace_settings_layout', layout);
-  };
 
   const handleClearData = () => {
     if (!resetConfirm) {
@@ -269,26 +244,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
 {tab === 'general' && (
 <>
-          <Section title="Graph & Physics">
-            <Row label="Interactive repulsion physics" description="Nearby nodes repel when you drag an entity">
-              <Toggle on={physicsBounce} onClick={handlePhysicsToggle} />
-            </Row>
+          <Section title="Graph">
             <Row label="Glow on hover" description="Soft circular highlight around the hovered node">
-              <Toggle on={auraGlow} onClick={handleAuraToggle} />
+              <Toggle on={hoverGlow} onClick={() => setPreferences({ hoverGlow: !hoverGlow })} />
             </Row>
-            <Row label="Default graph layout" description="Layout used when a case is opened">
+            <Row label="Default graph layout" description="For cases whose nodes have no saved positions">
               <div className="flex items-stretch h-[24px] border border-[var(--t-border)] rounded-[3px] overflow-hidden">
-                {[
-                  { id: 'cose', label: 'Force' },
-                  { id: 'concentric', label: 'Radial' },
-                  { id: 'breadthfirst', label: 'Tree' },
-                ].map((l) => (
+                {GRAPH_LAYOUTS.map((l) => (
                   <button
                     key={l.id}
                     type="button"
-                    onClick={() => handleLayoutChange(l.id)}
+                    title={l.title}
+                    aria-pressed={graphLayout === l.id}
+                    onClick={() => setPreferences({ graphLayout: l.id })}
                     className={`px-3 text-[11.5px] border-l border-[var(--t-border)] first:border-l-0 ${
-                      defaultLayout === l.id ? 'bg-[var(--t-active)] text-zinc-100' : 'text-zinc-500 hover:text-zinc-200 hover:bg-[var(--t-hover)]'
+                      graphLayout === l.id ? 'bg-[var(--t-active)] text-zinc-100' : 'text-zinc-500 hover:text-zinc-200 hover:bg-[var(--t-hover)]'
                     }`}
                   >
                     {l.label}
@@ -434,11 +404,11 @@ const StorageSection: React.FC<{
                 </div>
               ))}
             </div>
-            {usage.kind === 'browser' && usage.browserQuotaBytes ? (
+            {usage.kind === 'browser' && (
               <div className="mt-2 text-[11px] text-zinc-500">
-                Browser reports {formatBytes(usage.browserUsageBytes ?? 0)} used of about {formatBytes(usage.browserQuotaBytes)} available for this site.
+                Browsers usually allow only 5–10 MB here. Export the cases you want to keep; the desktop app stores them as files without this limit.
               </div>
-            ) : null}
+            )}
           </div>
           <div className="px-4 py-2 border-t border-[var(--t-border)] text-[10px] uppercase tracking-wider text-zinc-600">Investigations</div>
           {usage.projects.length === 0 && <div className="px-4 pb-3 text-[11.5px] text-zinc-600">No investigations.</div>}

@@ -1,7 +1,8 @@
 import React from 'react';
 import { Select } from '@/components/common/Select';
+import type { GraphLayoutName } from '@/services/preferences';
 
-export const GRAPH_LAYOUTS = [
+export const GRAPH_LAYOUTS: { id: GraphLayoutName; label: string; title: string }[] = [
   { id: 'force', label: 'Force', title: 'Force-directed (ForceAtlas2)' },
   { id: 'breadthfirst', label: 'Tree', title: 'Hierarchical' },
   { id: 'concentric', label: 'Radial', title: 'Concentric by degree' },

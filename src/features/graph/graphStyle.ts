@@ -2,7 +2,7 @@ import type cytoscape from 'cytoscape';
 import type { GraphPalette } from './graphTheme';
 
 /** Cytoscape stylesheet for the graph canvas. Colours come from the theme palette. */
-export function buildGraphStyle(P: GraphPalette): cytoscape.StylesheetJson {
+export function buildGraphStyle(P: GraphPalette, hoverGlow = true): cytoscape.StylesheetJson {
   return [
   {
     selector: 'node',
@@ -106,7 +106,8 @@ export function buildGraphStyle(P: GraphPalette): cytoscape.StylesheetJson {
       'border-opacity': 0.9,
       'color': P.labelHover,
       'z-index': 9999,
-    },
+      ...(hoverGlow && { 'underlay-color': 'data(color)', 'underlay-padding': 6, 'underlay-opacity': 0.22, 'underlay-shape': 'ellipse' }),
+    } as any,
   },
   {
     selector: 'node.hovered-neighbor',

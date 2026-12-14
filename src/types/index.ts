@@ -353,8 +353,6 @@ export interface StorageUsage {
   /** Everything above added up. */
   totalBytes: number;
   /** Browser only: bytes used / available according to the browser. */
-  browserUsageBytes?: number;
-  browserQuotaBytes?: number;
 }
 
 /** What happens to a case's files when it is removed (desktop). */

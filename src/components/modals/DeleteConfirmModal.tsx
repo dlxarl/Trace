@@ -16,6 +16,8 @@ interface DeleteConfirmModalProps {
    * Default is the safe option (keep the files).
    */
   diskChoice?: boolean;
+  /** A version of the case is saved before deleting. */
+  versioned?: boolean;
 }
 
 const CHOICES: { mode: ProjectRemoveMode; title: string; text: string }[] = [
@@ -40,6 +42,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
   filePathsToDelete = [],
   warningMessage,
   diskChoice = false,
+  versioned = false,
 }) => {
   const [mode, setMode] = useState<ProjectRemoveMode>('keep');
   useEffect(() => {
@@ -96,7 +99,8 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
           </>
         ) : (
           <p className="text-zinc-300 leading-relaxed">
-            Permanently delete <span className="text-zinc-50 font-medium">{itemName}</span>? This cannot be undone.
+            {versioned ? 'Delete' : 'Permanently delete'} <span className="text-zinc-50 font-medium">{itemName}</span>?{' '}
+            {versioned ? 'A version of the case is saved first, so it can be restored from History.' : 'This cannot be undone.'}
           </p>
         )}
         {warningMessage && <p className="text-amber-400 leading-relaxed">{warningMessage}</p>}

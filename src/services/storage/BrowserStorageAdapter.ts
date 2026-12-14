@@ -261,15 +261,6 @@ export class BrowserStorageAdapter implements IStorageService {
     }
     projects.sort((a, b) => b.bytes - a.bytes);
     const projectsBytes = projects.reduce((n, p) => n + p.bytes, 0);
-    let browserUsageBytes: number | undefined;
-    let browserQuotaBytes: number | undefined;
-    try {
-      const est = await navigator.storage?.estimate?.();
-      browserUsageBytes = est?.usage;
-      browserQuotaBytes = est?.quota;
-    } catch {
-      /* estimate unavailable */
-    }
     return {
       kind: 'browser',
       location: 'Browser local storage',
@@ -279,8 +270,6 @@ export class BrowserStorageAdapter implements IStorageService {
       toolsBytes: 0,
       pythonBytes: 0,
       totalBytes: projectsBytes + other,
-      browserUsageBytes,
-      browserQuotaBytes,
     };
   }
 

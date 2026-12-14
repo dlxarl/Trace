@@ -3,6 +3,7 @@
  * native dialog, or hidden file inputs in the browser build.
  */
 import React, { useRef } from 'react';
+import { describeSaveError } from '@/services/saveErrors';
 import type { IStorageService } from '@/services/storage/IStorageService';
 import {
   fileListToBundleFiles,
@@ -18,8 +19,9 @@ export function useCaseImport(opts: {
   isElectron: boolean;
   onImported: (result: ImportedCase) => Promise<void> | void;
   showToast: (message: string) => void;
+  onError: (message: string) => void;
 }) {
-  const { storage, isElectron, onImported, showToast } = opts;
+  const { storage, isElectron, onImported, showToast, onError } = opts;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -31,7 +33,7 @@ export function useCaseImport(opts: {
 
   const reportImportError = (err: unknown) => {
     console.error('Import failed:', err);
-    alert(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
+    onError(describeSaveError(err));
   };
 
   /** mode: 'any' = one native dialog for .zip / folder / project.md (macOS), else a specific kind. */
@@ -42,7 +44,7 @@ export function useCaseImport(opts: {
         const sel = await api.pickImport(mode);
         if (!sel) return;
         if (!sel.ok) {
-          alert(`Import failed: ${sel.error}`);
+          onError(sel.error);
           return;
         }
         if (sel.kind === 'zip') await importCaseFiles(await zipToBundleFiles(sel.data.buffer.slice(sel.data.byteOffset, sel.data.byteOffset + sel.data.byteLength) as ArrayBuffer), sel.name);

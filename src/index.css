@@ -337,7 +337,7 @@
   /* Key / value property grid */
   .t-kv {
     display: grid;
-    grid-template-columns: minmax(72px, 38%) 1fr;
+    grid-template-columns: minmax(72px, 38%) minmax(0, 1fr);
     column-gap: 10px;
     row-gap: 0;
     font-size: 11.5px;

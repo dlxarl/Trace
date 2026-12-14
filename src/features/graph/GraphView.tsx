@@ -10,6 +10,8 @@ import {
 } from '@/types';
 import { buildGraphStyle } from './graphStyle';
 import { registerGraphSnapshot } from './graphSnapshot';
+import { recallGraphView, rememberGraphView } from './graphMemory';
+import { usePreferences } from '@/services/preferences';
 import { useTheme } from '@/services/theme';
 import {
   Maximize2,
@@ -86,6 +88,8 @@ const ToolSep: React.FC = () => <div className="w-px h-4 bg-[var(--t-border)] mx
 
 interface GraphViewProps {
   projectData: ProjectData;
+  /** Each graph tab comes back the way it was left. */
+  tabId: string;
   selectedEntityId?: string;
   selectedRelationshipId?: string;
   onSelectEntity: (entityId: string) => void;
@@ -135,6 +139,7 @@ type HoveredNodeState = NodeHover;
 
 export const GraphView: React.FC<GraphViewProps> = ({
   projectData,
+  tabId,
   selectedEntityId,
   selectedRelationshipId,
   onSelectEntity,
@@ -164,19 +169,22 @@ export const GraphView: React.FC<GraphViewProps> = ({
   /** Same instance as cyRef, for children that must re-render when it appears. */
   const [cyInstance, setCyInstance] = useState<Core | null>(null);
   const activeLayoutRef = useRef<cytoscape.Layouts | null>(null);
+  const { graphLayout, hoverGlow } = usePreferences();
+  /** How this tab was left last time. Read once: the component is mounted anew for every case and tab. */
+  const [left] = useState(() => recallGraphView(projectData.project.id, tabId));
 
   // Discovery Modal state
   const [discoveryModalOpen, setDiscoveryModalOpen] = useState<boolean>(false);
 
   // Maltego UX States
   const [isPaletteOpen, setIsPaletteOpen] = useState<boolean>(false);
-  const [sizeByDegree, setSizeByDegree] = useState<boolean>(true);
-  const [clusterLeaves, setClusterLeaves] = useState<boolean>(false);
+  const [sizeByDegree, setSizeByDegree] = useState<boolean>(left?.sizeByDegree ?? true);
+  const [clusterLeaves, setClusterLeaves] = useState<boolean>(left?.clusterLeaves ?? false);
   const [selectionMenuOpen, setSelectionMenuOpen] = useState<boolean>(false);
   const [lassoActive, setLassoActive] = useState<boolean>(false);
   const [groupMenuOpen, setGroupMenuOpen] = useState<boolean>(false);
-  const [groupBy, setGroupBy] = useState<GroupBy>('none');
-  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(new Set());
+  const [groupBy, setGroupBy] = useState<GroupBy>(left?.groupBy ?? 'none');
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(left?.collapsedGroupIds ?? new Set());
 
   // Dropped entity prompt from Palette
   const [droppedEntityPrompt, setDroppedEntityPrompt] = useState<{
@@ -211,18 +219,18 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const isNarrow = containerWidth < 700;
 
   // Graph Controls State
-  const [layoutName, setLayoutName] = useState<string>('force');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [layoutName, setLayoutName] = useState<string>(left?.layoutName ?? graphLayout);
+  const [searchQuery, setSearchQuery] = useState<string>(left?.searchQuery ?? '');
   const [filterPanelOpen, setFilterPanelOpen] = useState<boolean>(false);
-  const [focus, setFocus] = useState<GraphFocus | null>(null);
+  const [focus, setFocus] = useState<GraphFocus | null>(left?.focus ?? null);
   const [legendOpen, toggleLegend] = useStoredFlag('trace.graph.legend', false);
   const [minimapOpen, toggleMinimap] = useStoredFlag('trace.graph.minimap', true);
-  const [hiddenNodeIds, setHiddenNodeIds] = useState<Set<string>>(new Set());
-  const [showNotesOnGraph, setShowNotesOnGraph] = useState<boolean>(true);
-  const [showEdgeLabels, setShowEdgeLabels] = useState<boolean>(false);
+  const [hiddenNodeIds, setHiddenNodeIds] = useState<Set<string>>(left?.hiddenNodeIds ?? new Set());
+  const [showNotesOnGraph, setShowNotesOnGraph] = useState<boolean>(left?.showNotes ?? true);
+  const [showEdgeLabels, setShowEdgeLabels] = useState<boolean>(left?.showEdgeLabels ?? false);
 
   // "As of" date: hides links that were not in effect then (undated links stay).
-  const [asOf, setAsOf] = useState<string>(asOfRequest?.date ?? '');
+  const [asOf, setAsOf] = useState<string>(asOfRequest?.date ?? left?.asOf ?? '');
   const asOfValid = !!parsePartialDate(asOf);
 
   useEffect(() => {
@@ -234,10 +242,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
   // Entity Type and Status Filters
   const [selectedEntityTypes, setSelectedEntityTypes] = useState<Set<EntityType>>(
-    new Set(ENTITY_TYPES.map((t) => t.type))
+    left?.entityTypes ?? new Set(ENTITY_TYPES.map((t) => t.type))
   );
   const [selectedStatuses, setSelectedStatuses] = useState<Set<RelationshipStatus>>(
-    new Set(RELATIONSHIP_STATUSES.map((s) => s.status))
+    left?.statuses ?? new Set(RELATIONSHIP_STATUSES.map((s) => s.status))
   );
 
   // Context Menu State
@@ -253,6 +261,8 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const { resolved: resolvedTheme } = useTheme();
   const resolvedThemeRef = useRef(resolvedTheme);
   resolvedThemeRef.current = resolvedTheme;
+  const hoverGlowRef = useRef(hoverGlow);
+  hoverGlowRef.current = hoverGlow;
   const palette = GRAPH_PALETTES[resolvedTheme];
   const [hoveredEdge, setHoveredEdge] = useState<{ id: string; x: number; y: number } | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -304,11 +314,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
       expandGroup,
     };
   });
-
-  useEffect(() => {
-    isInitialFitDoneRef.current = false;
-    setCollapsedGroupIds(new Set()); // group ids repeat between cases
-  }, [projectData.project.id]);
 
   // Helper to find target node at mouse position with generous snap hitbox
   const getTargetNodeAtPoint = (
@@ -694,7 +699,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const cy = cytoscape({
       container: containerRef.current,
       elements: [],
-      style: buildGraphStyle(GRAPH_PALETTES[resolvedThemeRef.current]),
+      style: buildGraphStyle(GRAPH_PALETTES[resolvedThemeRef.current], hoverGlowRef.current),
       layout: { name: 'preset' },
       minZoom: 0.05,
       maxZoom: 4,
@@ -706,6 +711,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
     cyRef.current = cy;
     setCyInstance(cy);
+    isInitialFitDoneRef.current = false;
 
     // Connection drag from node (Key C / Alt / Option / Connect Mode)
     cy.on('tapstart mousedown', 'node', (evt: EventObject) => {
@@ -1005,22 +1011,45 @@ export const GraphView: React.FC<GraphViewProps> = ({
     [snapshotProjectId],
   );
 
-  // Light/dark switch: rebuild the stylesheet (edge colours follow via the elements memo).
+  // Light/dark or glow switch: rebuild the stylesheet (edge colours follow via the elements memo).
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy || cy.destroyed()) return;
-    cy.style().fromJson(buildGraphStyle(GRAPH_PALETTES[resolvedTheme])).update();
+    cy.style().fromJson(buildGraphStyle(GRAPH_PALETTES[resolvedTheme], hoverGlow)).update();
     baseStyleRef.current = null; // label-size restyle must start from the new base
     labelFontRef.current = 0;
     scheduleLabelUpdate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedTheme]);
+  }, [resolvedTheme, hoverGlow]);
 
   // Where filtered-out nodes were, so that showing them again does not move them.
   const lastPositionsRef = useRef<{ projectId: string; byId: Map<string, { x: number; y: number }> }>({
     projectId: projectData.project.id,
-    byId: new Map(),
+    byId: new Map(left?.placement?.positions),
   });
+
+  // Remember how the tab is left. Layout effect for the same reason as the picture above.
+  const rememberRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    rememberRef.current = () => {
+      const cy = cyRef.current;
+      const view = { layoutName, searchQuery, hiddenNodeIds, entityTypes: selectedEntityTypes, statuses: selectedStatuses, asOf, groupBy, collapsedGroupIds, focus, showNotes: showNotesOnGraph, showEdgeLabels, sizeByDegree, clusterLeaves };
+      // Nodes still on their way somewhere: better arranged again than frozen half-way.
+      if (!cy || cy.destroyed() || activeLayoutRef.current) return rememberGraphView(projectData.project.id, tabId, view);
+      const positions = new Map(lastPositionsRef.current.byId);
+      const groupStarts = new Map<string, Point>();
+      cy.nodes().forEach((n) => {
+        positions.set(n.id(), { ...n.position() });
+        const start = n.scratch('_groupStart') as Point | undefined;
+        if (start) groupStarts.set(n.id(), start);
+      });
+      const zoom = cy.zoom();
+      const pan = cy.pan();
+      const centre = { x: (cy.width() / 2 - pan.x) / zoom, y: (cy.height() / 2 - pan.y) / zoom };
+      rememberGraphView(projectData.project.id, tabId, { ...view, placement: cy.nodes().empty() ? undefined : { positions, groupStarts, centre, zoom } });
+    };
+  });
+  useLayoutEffect(() => () => rememberRef.current(), []);
 
   // Sync elements into Cytoscape incrementally (diff instead of teardown so
   // existing node positions, selection and viewport survive data changes).
@@ -1081,7 +1110,8 @@ export const GraphView: React.FC<GraphViewProps> = ({
         } else {
           const start = groupStart.get(el.data.id);
           const last = start ?? (el.group === 'nodes' ? lastPositions.get(el.data.id) : undefined);
-          added.push(last ? { ...el, position: { ...last }, ...(start && { scratch: { _groupStart: start } }) } : el);
+          const collapsedAt = start ?? (el.data.isGroup ? left?.placement?.groupStarts.get(el.data.id) : undefined);
+          added.push(last ? { ...el, position: { ...last }, ...(collapsedAt && { scratch: { _groupStart: collapsedAt } }) } : el);
         }
       });
       if (added.length) {
@@ -1091,6 +1121,15 @@ export const GraphView: React.FC<GraphViewProps> = ({
       }
     });
 
+    if (!isInitialFitDoneRef.current && left) {
+      if (searchQuery) markSearchMatches(searchQuery);
+      if (left.placement && elements.length > 0) {
+        const { centre, zoom } = left.placement;
+        cy.viewport({ zoom, pan: { x: cy.width() / 2 - centre.x * zoom, y: cy.height() / 2 - centre.y * zoom } });
+        isInitialFitDoneRef.current = true;
+      }
+    }
+
     const newNodes = added.filter((e) => e.group === 'nodes');
     const unpositioned = newNodes.filter((e) => !e.position);
     if (unpositioned.length > 0) {
@@ -1099,7 +1138,8 @@ export const GraphView: React.FC<GraphViewProps> = ({
       // graph is mostly new (initial load) — then lay out everything.
       const incremental = total - unpositioned.length >= Math.max(3, unpositioned.length);
       const unposIds = new Set(unpositioned.map((e) => e.data.id));
-      runLayout(layoutNameRef.current, {
+      // Only the force layout can leave the nodes that are already in place alone.
+      runLayout(incremental ? 'force' : layoutNameRef.current, {
         pinIds: incremental ? cy.nodes().filter((n) => !unposIds.has(n.id())).map((n) => n.id()) : undefined,
         fit: !isInitialFitDoneRef.current || !incremental,
       });
@@ -1310,11 +1350,11 @@ export const GraphView: React.FC<GraphViewProps> = ({
   }, [focusIds]);
 
   // Entering, widening or leaving focus moves the view; data changes while focused do not.
-  const hadFocusRef = useRef(false);
+  const shownFocusRef = useRef<GraphFocus | null>(left?.placement ? (left.focus ?? null) : null);
   useEffect(() => {
     const cy = cyRef.current;
-    if (!cy || cy.destroyed() || (!focus && !hadFocusRef.current)) return;
-    hadFocusRef.current = !!focus;
+    if (!cy || cy.destroyed() || focus === shownFocusRef.current) return;
+    shownFocusRef.current = focus;
     cy.fit(undefined, focus ? 60 : 30);
   }, [focus]);
 
@@ -1424,7 +1464,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     running.stop();
     return true;
   };
-  const arrangedForRef = useRef<GroupBy>('none');
+  const arrangedForRef = useRef<GroupBy>(left?.groupBy ?? 'none');
   const history = useLayoutHistory(cyInstance, {
     caseId: projectData.project.id,
     stopLayout,
@@ -1596,15 +1636,14 @@ export const GraphView: React.FC<GraphViewProps> = ({
     else showToast('Select an entity to focus on');
   };
 
-  // Search in Graph
-  const handleGraphSearch = (query: string) => {
-    setSearchQuery(query);
+  /** Highlights what the search finds. Returns the matches, or nothing when there are none. */
+  const markSearchMatches = (query: string) => {
     const cy = cyRef.current;
-    if (!cy) return;
+    if (!cy) return undefined;
     if (!query.trim()) {
       cy.$('.highlighted, .faded').removeClass('highlighted faded');
       scheduleLabelUpdate();
-      return;
+      return undefined;
     }
 
     const lower = query.toLowerCase();
@@ -1615,18 +1654,18 @@ export const GraphView: React.FC<GraphViewProps> = ({
       return label.toLowerCase().includes(lower) || aliases.toLowerCase().includes(lower);
     });
 
-    if (matched.nonempty()) {
-      cy.$('.highlighted, .faded').removeClass('highlighted faded');
-      if (cy.nodes().length <= LARGE_GRAPH) cy.elements().difference(matched).addClass('faded');
-      matched.addClass('highlighted');
-      cy.animate({
-        fit: {
-          eles: matched,
-          padding: 80,
-        },
-        duration: 350,
-      });
-    }
+    if (matched.empty()) return undefined;
+    cy.$('.highlighted, .faded').removeClass('highlighted faded');
+    if (cy.nodes().length <= LARGE_GRAPH) cy.elements().difference(matched).addClass('faded');
+    matched.addClass('highlighted');
+    return matched;
+  };
+
+  // Search in Graph
+  const handleGraphSearch = (query: string) => {
+    setSearchQuery(query);
+    const matched = markSearchMatches(query);
+    if (matched) cyRef.current?.animate({ fit: { eles: matched, padding: 80 }, duration: 350 });
   };
 
   // Save layout positions
@@ -1992,7 +2031,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                setSearchQuery('');
+                handleGraphSearch('');
                 setAsOf('');
                 setFocus(null);
                 setHiddenNodeIds(new Set());

@@ -58,6 +58,9 @@ import { markSaved } from '@/services/saveStatus';
 import { drafts, draftKey } from '@/services/drafts';
 import { describeSaveError } from '@/services/saveErrors';
 import { useSaveOnLeave } from '@/hooks/useSaveOnLeave';
+import { useNotice } from '@/hooks/useNotice';
+import { ErrorBoundary } from '@/components/common/ErrorBoundary';
+import { forgetGraphViews } from '@/features/graph/graphMemory';
 import { usePreferences, setPreferences } from '@/services/preferences';
 import { setThemeMode } from '@/services/theme';
 import { WelcomeTour, tourSeen } from '@/components/modals/WelcomeTour';
@@ -164,6 +167,7 @@ export function App() {
   const [tourOpen, setTourOpen] = useState(false);
   const [vaultDialog, setVaultDialog] = useState<{ mode: 'lock' | 'unlock'; id: string; name: string } | null>(null);
   const prefs = usePreferences();
+  const { ask, noticeDialog } = useNotice();
   /** Tool or sub-panel (e.g. AI proposals) to show in the Tools tab. */
   const [toolRequest, setToolRequest] = useState<ToolLaunchRequest | undefined>(undefined);
   /** Temporal "As of" jump requested from Timeline bar click. */
@@ -866,6 +870,22 @@ export function App() {
   useEffect(() => {
     if (historyOpen) void drafts.flush();
   }, [historyOpen]);
+  /** Desktop: a version to go back to. False when it could not be saved and the user chose not to go on. */
+  const saveVersionFirst = async (caseId: string, label: string, goOn: string, reason?: 'import'): Promise<boolean> => {
+    const history = window.electronAPI?.history;
+    if (!history) return true;
+    await drafts.flush(); // the version should have the latest edits
+    try {
+      await history.snapshot(caseId, label, reason);
+      return true;
+    } catch (err) {
+      return ask({
+        title: 'No version was saved',
+        message: `Trace saves a version of the case before this step, but could not do it now. ${describeSaveError(err)}\n\nIf you go on, History will not have the current state.`,
+        confirmLabel: goOn,
+      });
+    }
+  };
   const forgetDrafts = (caseId: string, kind: string, ids: string[]) => {
     const keys = new Set(ids.map((id) => draftKey(caseId, kind, id)));
     return drafts.discard((k) => keys.has(k));
@@ -905,6 +925,7 @@ export function App() {
           ? `Deleting this entity will also remove ${connectedRels.length} connected relationship record(s).`
           : undefined,
       onConfirm: async () => {
+        if (!(await saveVersionFirst(activeProjectId, `Before deleting “${name}”`, 'Delete anyway'))) return;
         await forgetDrafts(activeProjectId, 'entity', [entityId]);
         await forgetDrafts(activeProjectId, 'relationship', connectedRels.map((r) => r.id));
         await storage.deleteEntity(activeProjectId, entityId);
@@ -928,11 +949,11 @@ export function App() {
       title: 'Delete Entities',
       itemName: `${ids.length} entities`,
       filePaths: [...ids.slice(0, 8).map((id) => `projects/${activeProjectId}/entities/${id}.md`), ...(ids.length > 8 ? [`… and ${ids.length - 8} more entities`] : []), ...(rels.length ? [`${rels.length} connected relationship record(s)`] : [])],
-      warningMessage: rels.length > 0 ? `This also removes ${rels.length} connected relationship record(s).${storage.isDesktop() ? ' A version of the case is saved first, so it can be restored from History.' : ''}` : undefined,
+      warningMessage: rels.length > 0 ? `This also removes ${rels.length} connected relationship record(s).` : undefined,
       onConfirm: async () => {
+        if (!(await saveVersionFirst(activeProjectId, `Before deleting ${ids.length} entities`, 'Delete anyway'))) return;
         await forgetDrafts(activeProjectId, 'entity', ids);
         await forgetDrafts(activeProjectId, 'relationship', rels.map((r) => r.id));
-        await window.electronAPI?.history?.snapshot(activeProjectId, `Before deleting ${ids.length} entities`).catch(() => null);
         for (const id of ids) {
           await storage.deleteEntity(activeProjectId, id);
           closeTab(`tab-entity-${id}`);
@@ -1046,6 +1067,7 @@ export function App() {
       itemName: name,
       filePaths: [`projects/${activeProjectId}/relationships/${relId}.md`],
       onConfirm: async () => {
+        if (!(await saveVersionFirst(activeProjectId, `Before deleting “${name}”`, 'Delete anyway'))) return;
         await forgetDrafts(activeProjectId, 'relationship', [relId]);
         await storage.deleteRelationship(activeProjectId, relId);
         const updated = await storage.getProject(activeProjectId);
@@ -1076,6 +1098,7 @@ export function App() {
       warningMessage:
         'Any relationship records citing this source will have their evidence references updated.',
       onConfirm: async () => {
+        if (!(await saveVersionFirst(activeProjectId, `Before deleting “${name}”`, 'Delete anyway'))) return;
         await forgetDrafts(activeProjectId, 'source', [sourceId]);
         await storage.deleteSource(activeProjectId, sourceId);
         const updated = await storage.getProject(activeProjectId);
@@ -1103,6 +1126,7 @@ export function App() {
       itemName: name,
       filePaths: [`projects/${activeProjectId}/notes/${noteId}.md`],
       onConfirm: async () => {
+        if (!(await saveVersionFirst(activeProjectId, `Before deleting “${name}”`, 'Delete anyway'))) return;
         await forgetDrafts(activeProjectId, 'note', [noteId]);
         await storage.deleteNote(activeProjectId, noteId);
         const updated = await storage.getProject(activeProjectId);
@@ -1148,6 +1172,7 @@ export function App() {
       warningMessage: storage.isDesktop() ? undefined : 'This permanently deletes the investigation from browser storage.',
       onConfirm: async (mode) => {
         await drafts.discard((k) => k.startsWith(`${projectId}/`));
+        forgetGraphViews(projectId);
         await storage.deleteProject(projectId, mode);
         await loadWorkspaceData();
         showToast(
@@ -1236,9 +1261,7 @@ export function App() {
   // Import external tool output (reviewed in ImportDataModal).
   const handleCommitImport = async (records: ImportRecords) => {
     if (!activeProjectId) return;
-    await window.electronAPI?.history
-      ?.snapshot(activeProjectId, `Before importing ${importBatch?.tool || 'tool output'}`, 'import')
-      .catch(() => null);
+    if (!(await saveVersionFirst(activeProjectId, `Before importing ${importBatch?.tool || 'tool output'}`, 'Import anyway', 'import'))) throw new Error('Nothing was added: no version of the case could be saved first.');
     await persistImportRecords(activeProjectId, records);
     if (importBatch) markBatchAdded(importBatch);
     const updated = await storage.getProject(activeProjectId);
@@ -1257,9 +1280,7 @@ export function App() {
   // snapshot first, writes new Candidate records tagged "mcp", and dequeues applied items.
   const handleApplyAiProposals = async (records: ImportRecords, appliedProposalIds: string[]) => {
     if (!activeProjectId) return;
-    await window.electronAPI?.history
-      ?.snapshot(activeProjectId, 'Before applying AI proposals', 'import')
-      .catch(() => null);
+    if (!(await saveVersionFirst(activeProjectId, 'Before applying AI proposals', 'Apply anyway', 'import'))) throw new Error('Nothing was added: no version of the case could be saved first.');
     await persistImportRecords(activeProjectId, records);
     if (appliedProposalIds.length > 0) {
       await window.electronAPI?.mcp?.removeProposals(activeProjectId, appliedProposalIds).catch(() => 0);
@@ -1296,6 +1317,7 @@ export function App() {
     isElectron,
     onImported: finishCaseImport,
     showToast,
+    onError: (message) => void ask({ title: 'Import failed', message }),
   });
 
   // macOS shows one dialog for everything; other platforms and the browser offer archive and folder separately.
@@ -1519,10 +1541,12 @@ export function App() {
           )}
 
           {projectData && activeTab && (
-            <div key={`${activeProjectId ?? ''}:${activeTab.id}:${activeTab.type}`} className="h-full w-full t-view-enter">
+            <div key={`${projectData.project.id}:${activeTab.id}:${activeTab.type}`} className="h-full w-full t-view-enter">
+              <ErrorBoundary what="This view">
               {activeTab.type === 'graph' && (
                 <GraphView
                   projectData={projectData}
+                  tabId={activeTab.id}
                   selectedEntityId={selectedEntityId}
                   selectedRelationshipId={selectedRelationshipId}
                   onSelectEntity={(id) => {
@@ -1787,6 +1811,7 @@ export function App() {
                   }}
                 />
               )}
+              </ErrorBoundary>
             </div>
           )}
         </div>
@@ -1923,7 +1948,10 @@ export function App() {
         filePathsToDelete={deleteModalState.filePaths}
         warningMessage={deleteModalState.warningMessage}
         diskChoice={deleteModalState.diskChoice}
+        versioned={storage.isDesktop()}
       />
+
+      {noticeDialog}
 
       <CommandPaletteModal
         isOpen={commandPaletteOpen}
@@ -1988,7 +2016,7 @@ export function App() {
           if ((await drafts.flush()) > 0) throw new Error(UNSAVED_EDITS);
           const plan = planMerge((await storage.getProject(activeProjectId)) ?? projectData, keepId, mergeIds);
           // A merge rewrites many files; keep a way back.
-          await window.electronAPI?.history?.snapshot(activeProjectId, `Before merging into “${plan.keep.name}”`).catch(() => null);
+          if (!(await saveVersionFirst(activeProjectId, `Before merging into “${plan.keep.name}”`, 'Merge anyway'))) throw new Error('Not merged: no version of the case could be saved first.');
           await applyMerge(storage, activeProjectId, plan);
           plan.merged.forEach((m) => closeTab(`tab-entity-${m.id}`));
           setProjectData(await storage.getProject(activeProjectId));
@@ -2006,6 +2034,7 @@ export function App() {
           await loadWorkspaceData();
           const id = openProjectId ?? activeProjectId;
           if (id) {
+            forgetGraphViews(id); // it may have other nodes in other places now
             const data = await storage.getProject(id);
             setProjectData(data);
             const layout = await storage.getGraphLayout(id);
