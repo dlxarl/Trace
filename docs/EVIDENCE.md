@@ -40,6 +40,16 @@ Captures that exist only in the cloud are not downloaded just for search, so the
 - **Export .zip** includes the `evidence/` folder (up to 500 MB).
 - **Import** from a .zip restores the records, the hashes and, in the desktop app, the evidence files (see below). Moving or importing a whole case *folder* on disk keeps everything.
 
+## Evidence log
+
+The desktop app keeps a log of the evidence of each case in `<case>/evidence/log.jsonl`. It adds an entry when a page is captured, when evidence is imported from a .zip and when files are verified. A case that already had evidence gets a first entry with the files present at that moment; the log says nothing about what happened to them before.
+
+Each entry contains the SHA-256 of the files it adds and the hash of the entry before it. Changing, removing or reordering an entry therefore breaks the chain, and TRACE reports the first broken line.
+
+**What it does not prove.** The log is an ordinary file without a signature. Someone who can edit the case folder can rewrite the whole log with new hashes, or cut off its newest entries. To detect that, keep the *last log hash* outside the case: it is printed in the chain of custody report and in the manifest. Times come from the clock of the computer.
+
+**Report → Save manifest** re-hashes all files, records that check in the log and saves a JSON file with every file, its hash and state (`ok`, `modified`, `missing`), files the log does not mention, and the log itself line by line. It can be checked without TRACE: remove the final `,"hash":"…"` from a line, and the SHA-256 of what remains (still ending in `}`) must equal that hash, while `prev` must equal the hash of the line before (64 zeros in the first).
+
 ## Source ratings (Admiralty code)
 
 Each source can be rated on two independent scales:
@@ -57,14 +67,20 @@ The combined code (for example `B2`) is shown in the source editor, in the inspe
 
 ## Reports
 
-**Case brief → Report** exports the investigation as Markdown, a self-contained HTML page, or PDF (desktop).
+**Case brief → Report** exports the investigation as Markdown, a self-contained HTML page, a Word document (`.docx`) or PDF (desktop). Start from a template, then switch sections on or off:
 
-A report contains: the case summary, headline numbers, the graph picture (HTML and PDF; taken from the graph as last laid out), key entities, every relationship with its status, evidence class, confidence and numbered source references, the reasoning written on relationships, entities grouped by type, and the numbered source list with ratings, archive links and the SHA-256 of preserved copies. Relationships without a source are counted and flagged.
+| Template | Contains |
+| :--- | :--- |
+| Short brief | Summary, headline numbers, graph, key entities, findings, sources (without hashes) |
+| Full report | The same plus timeline, reasoning, entities with attributes, and the SHA-256 of preserved copies |
+| Chain of custody | Sources with hashes, the state of every evidence file, and the evidence log (desktop) |
 
-Options: author line, graph image, entity attributes, investigator notes (off by default) and disproven relationships (off by default).
+- **Findings** list every relationship with its status, evidence class, confidence and numbered source references, so the source list is always printed with them. Relationships without a source are counted and flagged.
+- **Graph** is a picture of the graph as last laid out; open the graph once to include it. **Timeline** draws up to 40 dated relationships. Markdown has no graph picture and gets the timeline as a table.
+- Investigator notes and disproven relationships are off unless you add them.
 
 All text is escaped; only http(s) links are clickable. The PDF is rendered in a sandboxed window with JavaScript disabled.
 
 ## Moving a case with its evidence
 
-Exporting a case as a `.zip` includes `evidence/`. **Importing that .zip in the desktop app restores the preserved files** next to the case (only files named `screenshot.png`, `page.pdf`, `page.mhtml`, `page.txt`, `ocr.txt` or `capture.json` inside `evidence/<source>/<capture>/` are accepted, and an existing file is never overwritten). The recorded SHA-256 hashes then verify again with **Verify**. Importing in the browser build keeps the hashes but not the files.
+Exporting a case as a `.zip` includes `evidence/`. **Importing that .zip in the desktop app restores the preserved files** next to the case (only files named `screenshot.png`, `page.pdf`, `page.mhtml`, `page.txt`, `ocr.txt` or `capture.json` inside `evidence/<source>/<capture>/`, and the evidence log, are accepted, and an existing file is never overwritten). The recorded SHA-256 hashes then verify again with **Verify**. Importing in the browser build keeps the hashes but not the files.

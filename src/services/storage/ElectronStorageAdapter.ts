@@ -1,3 +1,4 @@
+import type { CustodyReport } from '@/services/evidence/custody';
 import JSZip from 'jszip';
 import {
   Entity,
@@ -94,8 +95,10 @@ declare global {
       evidence?: {
         capture: (projectId: string, sourceId: string, url: string) => Promise<{ ok: true; capture: EvidenceCapture; warnings: string[] } | { ok: false; error: string }>;
         verify: (projectId: string, sourceId: string, capture: EvidenceCapture) => Promise<
-          { ok: true; files: { name: string; status: 'ok' | 'modified' | 'missing' }[] } | { ok: false; error: string }
+          { ok: true; files: { name: string; status: 'ok' | 'modified' | 'missing' }[]; warning?: string } | { ok: false; error: string }
         >;
+        /** Checks the evidence log and every file in it, and records the check. */
+        custody?: (projectId: string) => Promise<{ ok: true; custody: CustodyReport } | { ok: false; error: string }>;
         open: (projectId: string, sourceId: string, captureId: string, name?: string) => Promise<{ ok: boolean; error?: string }>;
         exportFiles: (projectId: string) => Promise<{ ok: true; files: { path: string; data: Uint8Array }[] } | { ok: false; error: string }>;
         importFiles: (projectId: string, files: { path: string; data: Uint8Array }[]) => Promise<{ ok: true; written: number; rejected: number } | { ok: false; error: string }>;

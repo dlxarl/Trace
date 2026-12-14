@@ -99,7 +99,7 @@ export function buildPaletteCommands(c: PaletteContext): PaletteCommand[] {
   add({ id: 'import-data', section: 'Case', title: 'Import tool output…', keywords: 'spiderfoot csv json indicators maigret holehe', icon: I(FileInput), run: c.importData }, p);
   add({ id: 'extract', section: 'Case', title: 'Find entities in pasted text…', keywords: 'extract paste article emails domains phones handles indicators ioc', icon: I(ScanText), run: c.extractText }, p);
   add({ id: 'export-graph', section: 'Case', title: 'Export graph (GraphML, STIX)…', keywords: 'gephi maltego misp cytoscape neo4j interchange', icon: I(Share), run: c.exportGraph }, p);
-  add({ id: 'report', section: 'Case', title: 'Export report (Markdown, HTML, PDF)', keywords: 'print document summary', icon: I(FileDown), run: c.report }, p);
+  add({ id: 'report', section: 'Case', title: 'Export report (Markdown, HTML, Word, PDF)', keywords: 'print document summary docx brief chain of custody evidence manifest', icon: I(FileDown), run: c.report }, p);
   add({ id: 'export', section: 'Case', title: 'Export case as .zip', keywords: 'download archive share save', icon: I(Archive), run: c.exportZip }, p);
   add({ id: 'history', section: 'Case', title: 'History & backups…', keywords: 'undo restore version snapshot backup recover rollback', icon: I(History), run: c.history }, p && c.isDesktop);
   add({ id: 'lock', section: 'Case', title: 'Lock and encrypt this case…', keywords: 'password passphrase encrypt protect secure vault', icon: I(Lock), run: c.lockCase }, p && c.isDesktop);

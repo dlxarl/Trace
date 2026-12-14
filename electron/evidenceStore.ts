@@ -12,6 +12,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { EVIDENCE_LOG } from '../src/services/evidence/custody';
 
 export type EvidenceKind = 'screenshot' | 'pdf' | 'mhtml' | 'text' | 'ocr';
 export const EVIDENCE_FILES: Record<EvidenceKind, string> = {
@@ -127,11 +128,10 @@ export function evidencePath(projectDir: string, sourceId: string, captureId: st
   return path.join(dir, name);
 }
 
-/** All evidence files of a project, for export: [{ path: 'evidence/<src>/<cap>/<file>', data }]. */
-export function listEvidenceFiles(projectDir: string, maxTotalBytes = 500 * 1024 * 1024): { path: string; data: Buffer }[] {
+/** Paths of all evidence files of a case: evidence/<source>/<capture>/<name>. Anything else in the folder is ignored. */
+export function evidenceFilePaths(projectDir: string): string[] {
   const root = path.join(projectDir, 'evidence');
-  const out: { path: string; data: Buffer }[] = [];
-  let total = 0;
+  const out: string[] = [];
   const dirs = (d: string) => {
     try {
       return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.isSymbolicLink()).map((e) => e.name);
@@ -144,31 +144,44 @@ export function listEvidenceFiles(projectDir: string, maxTotalBytes = 500 * 1024
     for (const cap of dirs(path.join(root, src))) {
       if (!CAPTURE_ID_RE.test(cap)) continue;
       for (const name of ALLOWED_NAMES) {
-        const full = path.join(root, src, cap, name);
-        try {
-          const st = fs.lstatSync(full);
-          if (!st.isFile()) continue;
-          total += st.size;
-          if (total > maxTotalBytes) throw new Error('Evidence is larger than 500 MB; export the case folder instead.');
-          out.push({ path: `evidence/${src}/${cap}/${name}`, data: fs.readFileSync(full) });
-        } catch (e: any) {
-          if (/larger than/.test(e?.message)) throw e;
-        }
+        if (fs.lstatSync(path.join(root, src, cap, name), { throwIfNoEntry: false })?.isFile()) out.push(`evidence/${src}/${cap}/${name}`);
       }
     }
   }
   return out;
 }
 
+/** All evidence files of a project and the evidence log, for export: [{ path, data }]. */
+export function listEvidenceFiles(projectDir: string, maxTotalBytes = 500 * 1024 * 1024): { path: string; data: Buffer }[] {
+  let total = 0;
+  const paths = evidenceFilePaths(projectDir);
+  if (fs.lstatSync(path.join(projectDir, EVIDENCE_LOG), { throwIfNoEntry: false })?.isFile()) paths.push(EVIDENCE_LOG);
+  return paths.map((p) => {
+    const full = path.join(projectDir, p);
+    total += fs.statSync(full).size;
+    if (total > maxTotalBytes) throw new Error('Evidence is larger than 500 MB; export the case folder instead.');
+    return { path: p, data: fs.readFileSync(full) };
+  });
+}
+
 /**
  * Restores evidence files (from a case zip) into a project. Only
- * evidence/<source>/<capture>/<known name> paths are accepted; existing files are
- * never overwritten. Returns how many files were written and how many rejected.
+ * evidence/<source>/<capture>/<known name> and the evidence log are accepted; existing files are
+ * never overwritten. Returns which files were written and how many were rejected.
  */
-export function importEvidenceFiles(projectDir: string, files: { path: string; data: Uint8Array }[]): { written: number; rejected: number } {
-  let written = 0;
+export function importEvidenceFiles(projectDir: string, files: { path: string; data: Uint8Array }[]): { written: string[]; rejected: number } {
+  const written: string[] = [];
   let rejected = 0;
   for (const f of files) {
+    if (f.path === EVIDENCE_LOG) {
+      try {
+        fs.mkdirSync(path.join(projectDir, 'evidence'), { recursive: true });
+        fs.writeFileSync(path.join(projectDir, EVIDENCE_LOG), Buffer.from(f.data), { flag: 'wx' });
+      } catch {
+        rejected++; // a case that already has a log keeps its own
+      }
+      continue;
+    }
     const m = /^evidence\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(String(f.path).replace(/\\/g, '/'));
     if (!m || !ALLOWED_NAMES.has(m[3]) || !ID_RE.test(m[1]) || !CAPTURE_ID_RE.test(m[2]) || m[1] === '.' || m[1] === '..') {
       rejected++;
@@ -178,7 +191,7 @@ export function importEvidenceFiles(projectDir: string, files: { path: string; d
       const dir = evidenceDir(projectDir, m[1], m[2]);
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, m[3]), Buffer.from(f.data), { flag: 'wx' });
-      written++;
+      written.push(`evidence/${m[1]}/${m[2]}/${m[3]}`);
     } catch (e: any) {
       if (e?.code !== 'EEXIST') rejected++;
     }
