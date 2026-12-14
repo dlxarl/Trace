@@ -1,10 +1,15 @@
+import './threadPool';
 import { app, BrowserWindow, ipcMain, dialog, shell, nativeImage, nativeTheme, safeStorage, session } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { ToolManager } from './tools';
+import { deleteToolRun, listToolRuns, markToolRunAdded, saveToolRun } from './toolRuns';
 import { readImportSelection } from './caseFiles';
+import { CloudFilesError, createCaseQueue, ensureLocal, exists, listCases, readCase, readText, waitingReads } from './caseReader';
+import { detectCloudService } from './cloudStorage';
 import { capturePage } from './capturePage';
+import { ocrEvidenceCapture, readProjectCaptureTexts, runOfflineOcr, saveOcrText } from './captureText';
 import { evidencePath, importEvidenceFiles, listEvidenceFiles, verifyCapture, writeCapture } from './evidenceStore';
 import { collectUsage, removeProjectDir, type RemoveMode } from './diskUsage';
 import { createCaseSafety, normaliseBackupSettings, rewriteProjectIdentity, type CaseSafety } from './caseSafety';
@@ -13,6 +18,7 @@ import { listVaults, lockCase, unlockCase, vaultPath, WrongPassphraseError } fro
 import { chromiumProxyRules, effectiveProxy, fillKeys, logTarget, maskProxy, NetLog, normaliseNetwork, parseProxyUrl, redactSecrets, type NetworkSettings } from '../src/services/tools/proxy';
 import * as hist from './history';
 import * as bk from './backups';
+import { WorkspaceProposalStore } from '../src/mcp/proposalStore';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,6 +29,10 @@ let currentWorkspacePath = '';
 let toolManager: ToolManager | null = null;
 let safety: CaseSafety | null = null;
 let keystore: KeyStore | null = null;
+/** Reads and writes of one case happen in order, also while its files are being downloaded. */
+const caseQueue = createCaseQueue();
+/** Cases being read for the screen; each can be cancelled. */
+const openReads = new Set<AbortController>();
 const netLog = new NetLog();
 const networkSettings = (): NetworkSettings => normaliseNetwork(loadConfig().network);
 const viaLabel = () => {
@@ -32,8 +42,10 @@ const viaLabel = () => {
 
 interface AppConfig {
   workspacePath?: string;
-  /** Read-only MCP server access, toggled in Tools. Off by default. */
+  /** MCP server read access, toggled in Tools. Off by default. */
   mcpEnabled?: boolean;
+  /** Separate MCP write-proposal access ("Allow write"), toggled in Tools. Off by default. */
+  mcpWriteEnabled?: boolean;
   /** Appearance: follows the OS unless forced. */
   theme?: 'system' | 'light' | 'dark';
   /** Rolling backups of every case (renderer preferences are mirrored here). */
@@ -211,6 +223,7 @@ app.whenReady().then(() => {
     getWorkspace: () => currentWorkspacePath,
     getCaseDir: getProjectDir,
     getSettings: () => normaliseBackupSettings(loadConfig().backup),
+    makeLocal: (dir, skip) => ensureLocal(dir, { skip }),
   });
   safety.start();
   setupIpcHandlers();
@@ -226,9 +239,28 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
+let readyToQuit = false;
+app.on('before-quit', (event) => {
   toolManager?.cancelAll();
+  openReads.forEach((r) => r.abort(new Error('Closing')));
+  if (!readyToQuit && (caseQueue.busy() || waitingReads() > 0)) {
+    // Edits may still wait behind a slow read: let them reach the disk first.
+    event.preventDefault();
+    session.defaultSession.flushStorageData();
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    void Promise.all([Promise.race([caseQueue.drain(), pause(5000)]), pause(300)]).then(() => {
+      readyToQuit = true;
+      app.quit();
+    });
+    return;
+  }
   safety?.flush();
+});
+
+// A read stuck on a cloud download cannot be interrupted, and the process would wait for it
+// after its windows are gone. Everything is saved by now, so end it.
+app.on('quit', () => {
+  if (waitingReads() > 0) process.kill(process.pid, 'SIGKILL');
 });
 
 function mcpScriptPath(): string {
@@ -237,11 +269,22 @@ function mcpScriptPath(): string {
     : path.join(__dirname, '../dist-mcp/trace-mcp.mjs');
 }
 
+function mcpProposalStore(): WorkspaceProposalStore {
+  return new WorkspaceProposalStore(currentWorkspacePath, {
+    readFile: (filePath) => readText(filePath),
+  });
+}
+
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit();
   }
 });
+
+/** Whether the file exists, counting one that iCloud keeps online only. */
+async function onlineOrPresent(file: string): Promise<boolean> {
+  return (await exists(file)) || (await exists(path.join(path.dirname(file), `.${path.basename(file)}.icloud`)));
+}
 
 function setupIpcHandlers() {
   // Dialog: Select directory
@@ -264,15 +307,19 @@ function setupIpcHandlers() {
         workspacePath: currentWorkspacePath,
         updated_at: new Date().toISOString(),
       };
-      if (fs.existsSync(wsFile)) {
+      if (await onlineOrPresent(wsFile)) {
         try {
-          ws = JSON.parse(fs.readFileSync(wsFile, 'utf-8'));
+          ws = JSON.parse(await readText(wsFile));
           ws.workspacePath = currentWorkspacePath;
-        } catch {}
+          atomicWriteFileSync(wsFile, JSON.stringify(ws, null, 2));
+        } catch (err) {
+          // Not downloaded yet or damaged: leave the file alone.
+          console.error('Could not read workspace.json:', err);
+        }
       } else {
         ws.created_at = new Date().toISOString();
+        atomicWriteFileSync(wsFile, JSON.stringify(ws, null, 2));
       }
-      atomicWriteFileSync(wsFile, JSON.stringify(ws, null, 2));
 
       mainWindow?.webContents.send('storage:changed', {
         type: 'workspace',
@@ -290,9 +337,10 @@ function setupIpcHandlers() {
     ensureDirSync(currentWorkspacePath);
     ensureDirSync(path.join(currentWorkspacePath, 'projects'));
     const wsFile = path.join(currentWorkspacePath, 'workspace.json');
-    if (fs.existsSync(wsFile)) {
+    if (await onlineOrPresent(wsFile)) {
+      // A file that cannot be read (still online, no connection) is an error: writing a new one would lose the settings in it.
+      const raw = await readText(wsFile);
       try {
-        const raw = fs.readFileSync(wsFile, 'utf-8');
         const parsed = JSON.parse(raw);
         parsed.workspacePath = currentWorkspacePath;
         return parsed;
@@ -323,52 +371,7 @@ function setupIpcHandlers() {
     const projectsDir = path.join(currentWorkspacePath, 'projects');
     ensureDirSync(projectsDir);
 
-    const summaries: any[] = [];
-    const entries = fs.readdirSync(projectsDir, { withFileTypes: true });
-
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        const projDir = path.join(projectsDir, entry.name);
-        const projFile = path.join(projDir, 'project.md');
-        if (fs.existsSync(projFile)) {
-          const entitiesDir = path.join(projDir, 'entities');
-          const relsDir = path.join(projDir, 'relationships');
-          const sourcesDir = path.join(projDir, 'sources');
-          const notesDir = path.join(projDir, 'notes');
-
-          const entityCount = fs.existsSync(entitiesDir)
-            ? fs.readdirSync(entitiesDir).filter((f) => f.endsWith('.md')).length
-            : 0;
-          const relationshipCount = fs.existsSync(relsDir)
-            ? fs.readdirSync(relsDir).filter((f) => f.endsWith('.md')).length
-            : 0;
-          const sourceCount = fs.existsSync(sourcesDir)
-            ? fs.readdirSync(sourcesDir).filter((f) => f.endsWith('.md')).length
-            : 0;
-          const noteCount = fs.existsSync(notesDir)
-            ? fs.readdirSync(notesDir).filter((f) => f.endsWith('.md')).length
-            : 0;
-
-          let projName = entry.name;
-          try {
-            const raw = fs.readFileSync(projFile, 'utf-8');
-            const match = raw.match(/^name:\s*["']?([^"'\n\r]+)["']?/m);
-            if (match) projName = match[1].trim();
-          } catch {}
-
-          const stats = fs.statSync(projFile);
-          summaries.push({
-            id: entry.name,
-            name: projName,
-            entityCount,
-            relationshipCount,
-            sourceCount,
-            noteCount,
-            updated_at: stats.mtime.toISOString(),
-          });
-        }
-      }
-    }
+    const summaries: any[] = await listCases(projectsDir);
 
     // Encrypted cases appear as locked entries until they are unlocked.
     const have = new Set(summaries.map((x) => x.id));
@@ -382,31 +385,40 @@ function setupIpcHandlers() {
   // Projects: Get
   ipcMain.handle('projects:get', async (_, id: string) => {
     const projDir = getProjectDir(id);
-    const projFile = path.join(projDir, 'project.md');
-    if (!fs.existsSync(projFile)) return null;
-
-    const projectRaw = fs.readFileSync(projFile, 'utf-8');
-
-    const readDirFiles = (subdir: string) => {
-      const fullPath = path.join(projDir, subdir);
-      if (!fs.existsSync(fullPath)) return [];
-      return fs
-        .readdirSync(fullPath)
-        .filter((f) => f.endsWith('.md'))
-        .map((f) => ({
-          id: f.replace('.md', ''),
-          raw: fs.readFileSync(path.join(fullPath, f), 'utf-8'),
-        }));
+    const stop = new AbortController();
+    openReads.add(stop);
+    let progress: { done: number; total: number } | null = null;
+    const report = () => {
+      if (progress) mainWindow?.webContents.send('storage:readProgress', { projectId: id, ...progress });
+      progress = null;
     };
-
-    return {
-      projectRaw,
-      entities: readDirFiles('entities'),
-      relationships: readDirFiles('relationships'),
-      sources: readDirFiles('sources'),
-      notes: readDirFiles('notes'),
-    };
+    const reporting = setInterval(report, 100);
+    try {
+      return await caseQueue.run(id, () =>
+        readCase(projDir, {
+          signal: stop.signal,
+          onProgress: (done, total) => {
+            progress = { done, total };
+          },
+        }),
+      );
+    } catch (err) {
+      if (stop.signal.aborted) return { problem: 'cancelled' as const };
+      if (err instanceof CloudFilesError) return { problem: 'incomplete' as const, files: err.files };
+      throw err;
+    } finally {
+      clearInterval(reporting);
+      openReads.delete(stop);
+    }
   });
+
+  // Stop waiting for a case that is being read
+  ipcMain.handle('projects:cancelRead', async () => {
+    openReads.forEach((r) => r.abort(new Error('Cancelled')));
+  });
+
+  // Name of the cloud service that syncs the working folder, or null
+  ipcMain.handle('storage:cloud', async () => detectCloudService(currentWorkspacePath, process.env, app.getPath('home')));
 
   // Projects: Create
   ipcMain.handle('projects:create', async (_, { name, description, id }) => {
@@ -440,31 +452,36 @@ function setupIpcHandlers() {
     const projDir = getProjectDir(projectId);
     ensureDirSync(projDir);
     const filePath = path.join(projDir, 'project.md');
-    atomicWriteFileSync(filePath, raw);
+    await caseQueue.run(projectId, () => atomicWriteFileSync(filePath, raw));
     safety?.touch(projectId);
   });
 
   // Projects: Delete
   // mode: 'delete' (permanent, default), 'keep' (moved to <workspace>/removed, files kept), 'trash' (system Trash)
   ipcMain.handle('projects:delete', async (_, id: string, mode?: RemoveMode) => {
-    const m: RemoveMode = mode === 'keep' || mode === 'trash' ? mode : 'delete';
-    const dir = getProjectDir(id);
-    const vault = vaultPath(currentWorkspacePath, id);
-    if (!fs.existsSync(dir) && fs.existsSync(vault)) {
-      // A locked case: the encrypted file is the case.
-      if (m === 'trash') await shell.trashItem(vault);
-      else if (m === 'keep') {
-        const keepDir = path.join(currentWorkspacePath, 'removed');
-        ensureDirSync(keepDir);
-        fs.renameSync(vault, path.join(keepDir, path.basename(vault)));
-      } else fs.rmSync(vault, { force: true });
+    return caseQueue.run(id, async () => {
+      const m: RemoveMode = mode === 'keep' || mode === 'trash' ? mode : 'delete';
+      const dir = getProjectDir(id);
+      const vault = vaultPath(currentWorkspacePath, id);
+      if (!fs.existsSync(dir) && fs.existsSync(vault)) {
+        // A locked case: the encrypted file is the case.
+        if (m === 'trash') await shell.trashItem(vault);
+        else if (m === 'keep') {
+          const keepDir = path.join(currentWorkspacePath, 'removed');
+          ensureDirSync(keepDir);
+          fs.renameSync(vault, path.join(keepDir, path.basename(vault)));
+        } else fs.rmSync(vault, { force: true });
+        safety?.forget(id, m === 'delete');
+        return {};
+      }
+      const result = await removeProjectDir(currentWorkspacePath, dir, m, (p) => shell.trashItem(p));
+      // A permanent delete removes the case's history, backups and queued proposals too; 'keep'/'trash' leave them.
       safety?.forget(id, m === 'delete');
-      return {};
-    }
-    const result = await removeProjectDir(currentWorkspacePath, dir, m, (p) => shell.trashItem(p));
-    // A permanent delete removes the case's history and backups too; 'keep'/'trash' leave them.
-    safety?.forget(id, m === 'delete');
-    return result;
+      if (m === 'delete') {
+        await mcpProposalStore().clearProposals(id).catch(() => {});
+      }
+      return result;
+    });
   });
 
   // Disk usage of cases, tools and the portable Python
@@ -472,15 +489,7 @@ function setupIpcHandlers() {
     const names: Record<string, string> = {};
     const projectsDir = path.join(currentWorkspacePath, 'projects');
     try {
-      for (const e of fs.readdirSync(projectsDir, { withFileTypes: true })) {
-        if (!e.isDirectory()) continue;
-        try {
-          const m = fs.readFileSync(path.join(projectsDir, e.name, 'project.md'), 'utf-8').match(/^name:\s*["']?([^"'\n\r]+)["']?/m);
-          if (m) names[e.name] = m[1].trim();
-        } catch {
-          /* unreadable project.md */
-        }
-      }
+      for (const c of await listCases(projectsDir)) names[c.id] = c.name;
     } catch {
       /* no projects */
     }
@@ -494,116 +503,133 @@ function setupIpcHandlers() {
 
   // Entities: Save
   ipcMain.handle('entities:save', async (_, { projectId, entityId, raw }) => {
-    safety?.touch(projectId);
-    const filePath = sanitizeRelativePath(
-      path.join(getProjectDir(projectId), 'entities'),
-      `${entityId}.md`
-    );
-    atomicWriteFileSync(filePath, raw);
+    return caseQueue.run(projectId, async () => {
+      safety?.touch(projectId);
+      const filePath = sanitizeRelativePath(
+        path.join(getProjectDir(projectId), 'entities'),
+        `${entityId}.md`
+      );
+      atomicWriteFileSync(filePath, raw);
+    });
   });
 
   // Entities: Delete
   ipcMain.handle('entities:delete', async (_, { projectId, entityId }) => {
-    safety?.touch(projectId);
-    const projDir = getProjectDir(projectId);
-    const filePath = sanitizeRelativePath(
-      path.join(projDir, 'entities'),
-      `${entityId}.md`
-    );
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
-
-    // Cascade delete connected relationships on disk to prevent dangling references
-    const relsDir = path.join(projDir, 'relationships');
-    const removedRelIds: string[] = [];
-    if (fs.existsSync(relsDir)) {
-      const files = fs.readdirSync(relsDir).filter((f) => f.endsWith('.md'));
-      for (const f of files) {
-        try {
-          const relPath = path.join(relsDir, f);
-          const raw = fs.readFileSync(relPath, 'utf-8');
-          if (
-            raw.includes(`source_entity: "${entityId}"`) ||
-            raw.includes(`source_entity: '${entityId}'`) ||
-            raw.includes(`target_entity: "${entityId}"`) ||
-            raw.includes(`target_entity: '${entityId}'`) ||
-            raw.includes(`source_entity: ${entityId}`) ||
-            raw.includes(`target_entity: ${entityId}`)
-          ) {
-            fs.unlinkSync(relPath);
-            removedRelIds.push(f.replace('.md', ''));
-          }
-        } catch {}
+    return caseQueue.run(projectId, async () => {
+      safety?.touch(projectId);
+      const projDir = getProjectDir(projectId);
+      const filePath = sanitizeRelativePath(
+        path.join(projDir, 'entities'),
+        `${entityId}.md`
+      );
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
       }
-    }
-    return { removedRelIds };
+
+      // Cascade delete connected relationships on disk to prevent dangling references
+      const relsDir = path.join(projDir, 'relationships');
+      const removedRelIds: string[] = [];
+      if (fs.existsSync(relsDir)) {
+        await ensureLocal(relsDir);
+        const files = fs.readdirSync(relsDir).filter((f) => f.endsWith('.md'));
+        for (const f of files) {
+          try {
+            const relPath = path.join(relsDir, f);
+            const raw = fs.readFileSync(relPath, 'utf-8');
+            if (
+              raw.includes(`source_entity: "${entityId}"`) ||
+              raw.includes(`source_entity: '${entityId}'`) ||
+              raw.includes(`target_entity: "${entityId}"`) ||
+              raw.includes(`target_entity: '${entityId}'`) ||
+              raw.includes(`source_entity: ${entityId}`) ||
+              raw.includes(`target_entity: ${entityId}`)
+            ) {
+              fs.unlinkSync(relPath);
+              removedRelIds.push(f.replace('.md', ''));
+            }
+          } catch {}
+        }
+      }
+      return { removedRelIds };
+    });
   });
 
   // Relationships: Save
   ipcMain.handle('relationships:save', async (_, { projectId, relId, raw }) => {
-    safety?.touch(projectId);
-    const filePath = sanitizeRelativePath(
-      path.join(getProjectDir(projectId), 'relationships'),
-      `${relId}.md`
-    );
-    atomicWriteFileSync(filePath, raw);
+    return caseQueue.run(projectId, async () => {
+      safety?.touch(projectId);
+      const filePath = sanitizeRelativePath(
+        path.join(getProjectDir(projectId), 'relationships'),
+        `${relId}.md`
+      );
+      atomicWriteFileSync(filePath, raw);
+    });
   });
 
   // Relationships: Delete
   ipcMain.handle('relationships:delete', async (_, { projectId, relId }) => {
-    safety?.touch(projectId);
-    const filePath = sanitizeRelativePath(
-      path.join(getProjectDir(projectId), 'relationships'),
-      `${relId}.md`
-    );
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
+    return caseQueue.run(projectId, async () => {
+      safety?.touch(projectId);
+      const filePath = sanitizeRelativePath(
+        path.join(getProjectDir(projectId), 'relationships'),
+        `${relId}.md`
+      );
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    });
   });
 
   // Sources: Save
   ipcMain.handle('sources:save', async (_, { projectId, sourceId, raw }) => {
-    safety?.touch(projectId);
-    const filePath = sanitizeRelativePath(
-      path.join(getProjectDir(projectId), 'sources'),
-      `${sourceId}.md`
-    );
-    atomicWriteFileSync(filePath, raw);
+    return caseQueue.run(projectId, async () => {
+      safety?.touch(projectId);
+      const filePath = sanitizeRelativePath(
+        path.join(getProjectDir(projectId), 'sources'),
+        `${sourceId}.md`
+      );
+      atomicWriteFileSync(filePath, raw);
+    });
   });
 
   // Sources: Delete
   ipcMain.handle('sources:delete', async (_, { projectId, sourceId }) => {
-    safety?.touch(projectId);
-    const filePath = sanitizeRelativePath(
-      path.join(getProjectDir(projectId), 'sources'),
-      `${sourceId}.md`
-    );
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
+    return caseQueue.run(projectId, async () => {
+      safety?.touch(projectId);
+      const filePath = sanitizeRelativePath(
+        path.join(getProjectDir(projectId), 'sources'),
+        `${sourceId}.md`
+      );
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    });
   });
 
   // Notes: Save
   ipcMain.handle('notes:save', async (_, { projectId, noteId, raw }) => {
-    safety?.touch(projectId);
-    const filePath = sanitizeRelativePath(
-      path.join(getProjectDir(projectId), 'notes'),
-      `${noteId}.md`
-    );
-    atomicWriteFileSync(filePath, raw);
+    return caseQueue.run(projectId, async () => {
+      safety?.touch(projectId);
+      const filePath = sanitizeRelativePath(
+        path.join(getProjectDir(projectId), 'notes'),
+        `${noteId}.md`
+      );
+      atomicWriteFileSync(filePath, raw);
+    });
   });
 
   // Notes: Delete
   ipcMain.handle('notes:delete', async (_, { projectId, noteId }) => {
-    safety?.touch(projectId);
-    const filePath = sanitizeRelativePath(
-      path.join(getProjectDir(projectId), 'notes'),
-      `${noteId}.md`
-    );
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
+    return caseQueue.run(projectId, async () => {
+      safety?.touch(projectId);
+      const filePath = sanitizeRelativePath(
+        path.join(getProjectDir(projectId), 'notes'),
+        `${noteId}.md`
+      );
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    });
   });
 
   // Graph Layout: Get & Save
@@ -612,21 +638,33 @@ function setupIpcHandlers() {
       getProjectDir(projectId),
       'graph-layout.json'
     );
-    if (fs.existsSync(filePath)) {
-      try {
-        return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
-      } catch {}
+    const stop = new AbortController();
+    openReads.add(stop);
+    try {
+      return await caseQueue.run(projectId, async () => {
+        // A layout that is there but cannot be read is an error: an empty one would be saved over it.
+        if (!(await onlineOrPresent(filePath))) return { positions: {} };
+        const raw = await readText(filePath, stop.signal);
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return { positions: {} };
+        }
+      });
+    } finally {
+      openReads.delete(stop);
     }
-    return { positions: {} };
   });
 
   ipcMain.handle('graph:saveLayout', async (_, { projectId, layout }) => {
-    safety?.touch(projectId);
-    const filePath = sanitizeRelativePath(
-      getProjectDir(projectId),
-      'graph-layout.json'
-    );
-    atomicWriteFileSync(filePath, JSON.stringify(layout, null, 2));
+    return caseQueue.run(projectId, async () => {
+      safety?.touch(projectId);
+      const filePath = sanitizeRelativePath(
+        getProjectDir(projectId),
+        'graph-layout.json'
+      );
+      atomicWriteFileSync(filePath, JSON.stringify(layout, null, 2));
+    });
   });
 
   // Open Project / Workspace in Finder / File Explorer
@@ -660,7 +698,16 @@ function setupIpcHandlers() {
       filters: mode === 'folder' ? undefined : filters,
     });
     if (res.canceled || res.filePaths.length === 0) return null;
-    return readImportSelection(res.filePaths[0]);
+    const picked = res.filePaths[0];
+    // A case or archive picked from a cloud folder is downloaded before it is read.
+    const isProjectFile = path.basename(picked).toLowerCase() === 'project.md';
+    const source = isProjectFile ? path.dirname(picked) : picked;
+    try {
+      if (isProjectFile || /\.zip$/i.test(picked) || (await onlineOrPresent(path.join(picked, 'project.md')))) await ensureLocal(source);
+    } catch (err: any) {
+      return { ok: false as const, error: `Could not download the files from the cloud. ${err?.message ?? ''}`.trim() };
+    }
+    return readImportSelection(picked);
   });
 
   // Evidence: preserve a copy of a source's web page with SHA-256 hashes (see electron/evidenceStore.ts)
@@ -672,11 +719,26 @@ function setupIpcHandlers() {
       if (!proxy && networkSettings().mode === 'custom') throw new Error('The proxy address in Settings is not valid. Fix it or turn the proxy off.');
       netLog.add({ kind: 'capture', target: logTarget(String(req.url)), via: viaLabel() });
       const page = await capturePage(String(req.url), { proxyRules: proxy ? chromiumProxyRules(proxy) : undefined });
+      let ocrBuf: Buffer | undefined;
+      if (page.screenshot && (!page.text || page.text.length < 200)) {
+        const tmpImg = path.join(app.getPath('temp'), `trace-ocr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.png`);
+        try {
+          await fs.promises.writeFile(tmpImg, page.screenshot);
+          const ocrRes = await runOfflineOcr(tmpImg, app.getPreferredSystemLanguages());
+          if (ocrRes.ok && ocrRes.text) ocrBuf = Buffer.from(ocrRes.text, 'utf-8');
+        } catch {
+          /* optional automatic OCR */
+        } finally {
+          await fs.promises.unlink(tmpImg).catch(() => {});
+        }
+      }
+      // Loading and OCR take a while; a case locked or removed meanwhile must not be recreated.
+      if (!fs.existsSync(path.join(projDir, 'project.md'))) throw new Error('The case was locked or removed during the capture.');
       const capture = writeCapture(
         projDir,
         String(req.sourceId),
         { url: String(req.url), final_url: page.finalUrl, title: page.title, tool: `TRACE ${app.getVersion()}` },
-        { screenshot: page.screenshot, pdf: page.pdf, mhtml: page.mhtml },
+        { screenshot: page.screenshot, pdf: page.pdf, mhtml: page.mhtml, text: page.text, ocr: ocrBuf },
       );
       return { ok: true, capture, warnings: page.warnings };
     } catch (err: any) {
@@ -693,6 +755,7 @@ function setupIpcHandlers() {
   ipcMain.handle('evidence:verify', async (_, req: { projectId: string; sourceId: string; capture: { id: string; files: { name: string; sha256: string }[] } }) => {
     try {
       const files = Array.isArray(req.capture?.files) ? req.capture.files.map((f) => ({ name: String(f.name), sha256: String(f.sha256) })) : [];
+      await ensureLocal(evidencePath(getProjectDir(req.projectId), String(req.sourceId), String(req.capture?.id)));
       return { ok: true, files: verifyCapture(getProjectDir(req.projectId), String(req.sourceId), { id: String(req.capture?.id), files }) };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Verification failed' };
@@ -711,9 +774,32 @@ function setupIpcHandlers() {
   });
   ipcMain.handle('evidence:export', async (_, projectId: string) => {
     try {
+      await ensureLocal(path.join(getProjectDir(projectId), 'evidence'));
       return { ok: true, files: listEvidenceFiles(getProjectDir(projectId)).map((f) => ({ path: f.path, data: new Uint8Array(f.data) })) };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Could not read evidence' };
+    }
+  });
+  ipcMain.handle('evidence:ocr', async (_, req: { projectId: string; sourceId: string; captureId: string }) => {
+    try {
+      const id = String(req.projectId || '');
+      const dir = getProjectDir(id);
+      await ensureLocal(evidencePath(dir, String(req.sourceId), String(req.captureId)));
+      // Recognition takes seconds, so only the short write waits in line with saves.
+      const res = await ocrEvidenceCapture(dir, String(req.sourceId), String(req.captureId), app.getPreferredSystemLanguages());
+      if (res.ok) await caseQueue.run(id, () => saveOcrText(dir, String(req.sourceId), String(req.captureId), res.text));
+      return res;
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'OCR failed' };
+    }
+  });
+  ipcMain.handle('evidence:captureTexts', async (_, projectId: string) => {
+    try {
+      const id = String(projectId || '');
+      const dir = getProjectDir(id);
+      return await readProjectCaptureTexts(dir); // read only, so it must not hold up saves
+    } catch {
+      return {};
     }
   });
 
@@ -744,11 +830,43 @@ function setupIpcHandlers() {
   });
 
   // External OSINT tools (catalog only; see electron/tools.ts)
-  ipcMain.handle('tools:status', async () => ({
-    python: await toolManager!.findPython(),
-    tools: toolManager!.status(),
-    platform: process.platform,
-  }));
+  ipcMain.handle('tools:status', async () => {
+    const [python] = await Promise.all([toolManager!.findPython(), toolManager!.probeSystemTools()]);
+    return {
+      python,
+      tools: toolManager!.status(),
+      platform: process.platform,
+    };
+  });
+  ipcMain.handle('tools:pickFile', async () => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose file to inspect',
+      properties: ['openFile'],
+    });
+    return res.canceled ? null : (res.filePaths[0] ?? null);
+  });
+  ipcMain.handle('tools:listRuns', async (_, projectId: string) => {
+    const id = String(projectId || '');
+    const dir = getProjectDir(id);
+    return caseQueue.run(id, () => listToolRuns(dir));
+  });
+  ipcMain.handle('tools:saveRun', async (_, projectId: string, record: any) => {
+    const id = String(projectId || '');
+    const dir = getProjectDir(id);
+    await caseQueue.run(id, () => saveToolRun(dir, record));
+    return { ok: true };
+  });
+  ipcMain.handle('tools:markRunAdded', async (_, projectId: string, runId: string) => {
+    const id = String(projectId || '');
+    const dir = getProjectDir(id);
+    return caseQueue.run(id, () => markToolRunAdded(dir, String(runId || '')));
+  });
+  ipcMain.handle('tools:deleteRun', async (_, projectId: string, runId: string) => {
+    const id = String(projectId || '');
+    const dir = getProjectDir(id);
+    return caseQueue.run(id, () => deleteToolRun(dir, String(runId || '')));
+  });
   ipcMain.handle('tools:install', async (event, id: string) => {
     const send = (line: string, stream: string) => event.sender.send('tools:log', { runId: `install:${id}`, line, stream });
     return toolManager!.install(String(id), send);
@@ -756,6 +874,11 @@ function setupIpcHandlers() {
   ipcMain.handle('tools:installPython', async (event) => {
     const send = (line: string, stream: string) => event.sender.send('tools:log', { runId: 'install:python', line, stream });
     return toolManager!.installPython(send);
+  });
+  ipcMain.handle('tools:checkUpdates', async () => toolManager!.checkUpdates());
+  ipcMain.handle('tools:update', async (event, id: string) => {
+    const send = (line: string, stream: string) => event.sender.send('tools:log', { runId: `install:${id}`, line, stream });
+    return toolManager!.update(String(id), send);
   });
   ipcMain.handle('tools:uninstall', async (_, id: string) => toolManager!.uninstall(String(id)));
   ipcMain.handle('tools:run', async (event, req: { id: string; input: string; runId: string }) => {
@@ -766,12 +889,14 @@ function setupIpcHandlers() {
   });
   ipcMain.handle('tools:cancel', async (_, runId: string) => toolManager!.cancel(String(runId)));
 
-  // Read-only MCP server: on/off switch + launch details for MCP clients.
+  // MCP server: read + proposal-queue switches, pending proposals and audit log.
   // The bundled server is executed by this app's own binary in Node mode.
   ipcMain.handle('mcp:status', async () => {
     const script = mcpScriptPath();
+    const cfg = loadConfig();
     return {
-      enabled: loadConfig().mcpEnabled === true,
+      enabled: cfg.mcpEnabled === true,
+      writeEnabled: cfg.mcpWriteEnabled === true,
       available: fs.existsSync(script),
       command: process.execPath,
       args: [script],
@@ -783,6 +908,35 @@ function setupIpcHandlers() {
   ipcMain.handle('mcp:setEnabled', async (_, enabled: boolean) => {
     saveConfig({ mcpEnabled: enabled === true });
     return loadConfig().mcpEnabled === true;
+  });
+  ipcMain.handle('mcp:setWriteEnabled', async (_, enabled: boolean) => {
+    saveConfig({ mcpWriteEnabled: enabled === true });
+    return loadConfig().mcpWriteEnabled === true;
+  });
+  ipcMain.handle('mcp:listProposals', async (_, projectId: string) => {
+    const id = String(projectId || '');
+    getProjectDir(id);
+    return caseQueue.run(id, () => mcpProposalStore().listProposals(id));
+  });
+  ipcMain.handle('mcp:proposalCounts', async () => {
+    return mcpProposalStore().listProposalCounts();
+  });
+  ipcMain.handle('mcp:removeProposals', async (_, projectId: string, proposalIds: string[]) => {
+    const id = String(projectId || '');
+    getProjectDir(id);
+    const ids = Array.isArray(proposalIds) ? proposalIds.map((x) => String(x || '')) : [];
+    return caseQueue.run(id, () => mcpProposalStore().removeProposals(id, ids));
+  });
+  ipcMain.handle('mcp:clearProposals', async (_, projectId: string) => {
+    const id = String(projectId || '');
+    getProjectDir(id);
+    await caseQueue.run(id, () => mcpProposalStore().clearProposals(id));
+    return true;
+  });
+  ipcMain.handle('mcp:auditLog', async (_, opts?: { projectId?: string; limit?: number }) => {
+    const projectId = typeof opts?.projectId === 'string' && opts.projectId ? opts.projectId : undefined;
+    const limit = typeof opts?.limit === 'number' && Number.isFinite(opts.limit) ? Math.max(1, Math.min(500, Math.round(opts.limit))) : 100;
+    return mcpProposalStore().listAudit({ projectId, limit });
   });
 
   // Appearance: persist the choice, make native dialogs match, recolour the window chrome.
@@ -880,13 +1034,19 @@ function setupVaultIpc() {
     try {
       const caseDir = getProjectDir(id);
       if (!fs.existsSync(path.join(caseDir, 'project.md'))) return { ok: false as const, error: 'Case not found.' };
-      // Plain copies in history and backups would defeat the lock, so they go too.
+      // The plain folder is removed afterwards, so every file must really be here first.
+      await ensureLocal(caseDir);
+      // Plain copies in history, backups and pending proposals would defeat the lock, so they go too.
       const r = await lockCase({
         workspace: currentWorkspacePath,
         id,
         caseDir,
         pass: String(pass ?? ''),
-        also: [path.join(currentWorkspacePath, '.trace', 'history', id), path.join(currentWorkspacePath, '.trace', 'backups', id)],
+        also: [
+          path.join(currentWorkspacePath, '.trace', 'history', id),
+          path.join(currentWorkspacePath, '.trace', 'backups', id),
+          path.join(currentWorkspacePath, '.trace', 'proposals', id),
+        ],
       });
       safety?.forget(id, false);
       return { ok: true as const, files: r.files };
@@ -896,6 +1056,7 @@ function setupVaultIpc() {
   });
   ipcMain.handle('vault:unlock', async (_, id: string, pass: string) => {
     try {
+      await ensureLocal(vaultPath(currentWorkspacePath, id));
       const r = await unlockCase({ workspace: currentWorkspacePath, id, caseDir: getProjectDir(id), pass: String(pass ?? '') });
       safety?.touch(id);
       return { ok: true as const, files: r.files };
@@ -975,13 +1136,17 @@ function setupSafetyIpc() {
 
   ipcMain.handle('history:list', async (_, projectId: string) => {
     getProjectDir(projectId);
-    return hist.listSnapshots(need().historyDir(projectId));
+    const dir = need().historyDir(projectId);
+    await ensureLocal(dir);
+    return hist.listSnapshots(dir);
   });
-  ipcMain.handle('history:snapshot', async (_, projectId: string, label?: string) => {
-    return need().snapshotNow(getProjectDir(projectId) && projectId, 'manual', typeof label === 'string' && label.trim() ? label.trim() : undefined, true);
+  ipcMain.handle('history:snapshot', async (_, projectId: string, label?: string, reason?: string) => {
+    const r: hist.SnapshotReason = reason === 'import' ? 'import' : 'manual';
+    return need().snapshotLocal(getProjectDir(projectId) && projectId, r, typeof label === 'string' && label.trim() ? label.trim() : undefined, true);
   });
   ipcMain.handle('history:changes', async (_, projectId: string, id: string, against: 'previous' | 'current') => {
     const s = need();
+    await s.makeCaseLocal(projectId);
     return hist.changesOf(s.historyDir(projectId), String(id), against === 'current' ? { caseDir: getProjectDir(projectId) } : 'previous');
   });
   ipcMain.handle('history:file', async (_, projectId: string, id: string, file: string) => {
@@ -989,15 +1154,17 @@ function setupSafetyIpc() {
     const r = rel(file);
     let now: string | null = null;
     try {
-      now = fs.readFileSync(path.join(getProjectDir(projectId), r), 'utf8');
+      now = await fs.promises.readFile(path.join(getProjectDir(projectId), r), 'utf8');
     } catch {
       now = null;
     }
+    await ensureLocal(s.historyDir(projectId));
     return { snapshot: hist.readFileAt(s.historyDir(projectId), String(id), r), now };
   });
   ipcMain.handle('history:restore', async (_, projectId: string, id: string) => {
     const s = need();
     const caseDir = getProjectDir(projectId);
+    await s.makeCaseLocal(projectId);
     s.snapshotNow(projectId, 'before-restore', 'Before restoring ' + id, true);
     const r = hist.restoreSnapshot(s.historyDir(projectId), caseDir, String(id));
     s.touch(projectId);
@@ -1028,6 +1195,7 @@ function setupSafetyIpc() {
   ipcMain.handle('backup:restore', async (_, projectId: string, id: string, mode: 'copy' | 'replace') => {
     const s = need();
     const dir = s.backupDir(projectId);
+    await ensureLocal(dir, { skip: (file) => !file.includes(String(id)) });
     if (mode === 'replace') {
       const caseDir = getProjectDir(projectId);
       await s.backupNow(projectId, 'before-restore');

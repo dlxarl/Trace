@@ -1,26 +1,35 @@
 import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { fileManagerName } from '@/utils/fileManager';
 import {
   Entity,
   EntityType,
-  GraphLayout,
   Note,
-  Project,
   ProjectData,
   ProjectRemoveMode,
   ProjectSummary,
   Relationship,
   RelationshipStatus,
-  SearchResult,
   Source,
-  QuickSource,
   Tab,
-  TabType,
   Workspace,
 } from '@/types';
 import { getStorageService } from '@/services/storage';
+import { usePlatform } from '@/hooks/usePlatform';
+import { usePanelWidths } from '@/hooks/usePanelWidths';
+import { useWhatsNew } from '@/hooks/useWhatsNew';
+import { useQuickSources } from '@/hooks/useQuickSources';
+import { useTabs } from '@/hooks/useTabs';
+import { useCaseImport } from '@/hooks/useCaseImport';
+import { planBatchAdd, type BatchEntityInput, type BatchRelationshipInput } from '@/services/caseActions/batchAdd';
 import { LeftSidebar } from '@/components/layout/LeftSidebar';
 import { RightSidebar } from '@/components/layout/RightSidebar';
 import { TabBar } from '@/components/layout/TabBar';
+import { InvestigationSwitcher } from '@/components/layout/InvestigationSwitcher';
+import { CaseLoadingPanel, CaseProblemPanel, LoadingDetails } from '@/components/layout/CaseLoading';
+import { useCaseLoading, type LoadRun } from '@/hooks/useCaseLoading';
+import { CaseReadError } from '@/services/storage/caseReadError';
+import { StartupScreen } from '@/components/layout/StartupScreen';
+import { WorkspaceStart } from '@/components/layout/WorkspaceStart';
 import { StatusBar } from '@/components/layout/StatusBar';
 import { GraphView } from '@/features/graph/GraphView';
 import { EntityEditor } from '@/features/entities/EntityEditor';
@@ -36,9 +45,11 @@ import { DeleteConfirmModal } from '@/components/modals/DeleteConfirmModal';
 import { CommandPaletteModal } from '@/components/modals/CommandPaletteModal';
 import { ShortcutsModal } from '@/components/modals/ShortcutsModal';
 import { SettingsModal } from '@/components/modals/SettingsModal';
+import { markBatchAdded } from '@/services/tools/toolStore';
 import { ImportDataModal } from '@/components/modals/ImportDataModal';
 import { WhatsNewModal } from '@/components/modals/WhatsNewModal';
 import { ReportModal } from '@/components/modals/ReportModal';
+import { EmptyState } from '@/components/common/EmptyState';
 import { MergeEntitiesModal } from '@/components/modals/MergeEntitiesModal';
 import { buildTemplateRecords, getTemplate } from '@/services/templates/caseTemplates';
 import { buildPaletteCommands } from '@/components/modals/paletteCommands';
@@ -51,18 +62,12 @@ import { ExportGraphModal } from '@/components/modals/ExportGraphModal';
 import { ExtractTextModal } from '@/components/modals/ExtractTextModal';
 import { HistoryModal } from '@/components/modals/HistoryModal';
 import { applyMerge, planMerge } from '@/services/merge/mergeEntities';
-import { LAST_SEEN_KEY, cacheNotes, fetchReleaseNotes, whatsNewDecision, type ReleaseInfo } from '@/services/updates/updateChecker';
-import { ToolsView } from '@/features/tools/ToolsView';
+import { ToolsView, type ToolLaunchRequest } from '@/features/tools/ToolsView';
 import { Scratchpad, SCRATCH_ID } from '@/components/common/Scratchpad';
 import { extractIndicators } from '@/services/extract/extractIndicators';
 import { RecordsView } from '@/features/records/RecordsView';
 import { TimelineView } from '@/features/timeline/TimelineView';
 import {
-  fileListToBundleFiles,
-  readCaseBundle,
-  textFilesToBundleFiles,
-  zipToBundleFiles,
-  type BundleFile,
   type ImportedCase,
 } from '@/services/import/caseBundle';
 import type { ImportBatch } from '@/services/import/types';
@@ -74,14 +79,8 @@ import {
   SidebarOpen,
   PanelRightClose,
   PanelRightOpen,
-  Folder,
-  FolderOpen,
-  Upload,
-  ChevronDown,
   Plus,
-  Check,
   Search as SearchIcon,
-  Lock,
   ScanText,
   FileInput,
   StickyNote,
@@ -104,83 +103,31 @@ export function App() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [initialLoading, setInitialLoading] = useState<boolean>(true);
   const [loadingProgress, setLoadingProgress] = useState<number>(15);
+  const loading = useCaseLoading(storage);
+  const { begin: beginLoading, fail: failLoading, setCaseId: setLoadingCase, refreshCloud } = loading;
 
   // Layout Panels State
   const [leftSidebarOpen, setLeftSidebarOpen] = useState<boolean>(true);
   const [rightSidebarOpen, setRightSidebarOpen] = useState<boolean>(true);
 
-  // OS & Fullscreen detection
-  const [platform] = useState<string>(() => {
-    if (typeof window !== 'undefined' && (window as any).electronAPI?.platform) {
-      return (window as any).electronAPI.platform;
-    }
-    if (typeof navigator !== 'undefined') {
-      if (/Mac/i.test(navigator.userAgent)) return 'darwin';
-      if (/Win/i.test(navigator.userAgent)) return 'win32';
-      if (/Linux/i.test(navigator.userAgent)) return 'linux';
-    }
-    return 'darwin';
-  });
+  const { platform, isElectron, isMac, isWin, isFullScreen } = usePlatform();
 
-  const [isFullScreen, setIsFullScreen] = useState<boolean>(false);
-
-  useEffect(() => {
-    const electronAPI = (window as any).electronAPI;
-    if (electronAPI?.onFullScreenChange) {
-      electronAPI.isFullScreen?.().then((full: boolean) => setIsFullScreen(!!full));
-      return electronAPI.onFullScreenChange((full: boolean) => setIsFullScreen(full));
-    } else {
-      const handleFsChange = () => {
-        setIsFullScreen(!!document.fullscreenElement);
-      };
-      document.addEventListener('fullscreenchange', handleFsChange);
-      return () => document.removeEventListener('fullscreenchange', handleFsChange);
-    }
-  }, []);
-
-  const isElectron = typeof window !== 'undefined' && (window as any).electronAPI?.isDesktop === true;
-  const isMac = platform === 'darwin';
-  const isWin = platform === 'win32';
-
-  // Sidebar Widths State (persisted in localStorage)
-  const [leftSidebarWidth, setLeftSidebarWidth] = useState<number>(() => {
-    const saved = localStorage.getItem('trace_sidebar_left_width');
-    return saved ? Math.max(220, Math.min(600, parseInt(saved, 10))) : 270;
-  });
-  const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() => {
-    const saved = localStorage.getItem('trace_sidebar_right_width');
-    return saved ? Math.max(240, Math.min(650, parseInt(saved, 10))) : 300;
-  });
-
-  // Keep the central workspace usable on smaller displays (1280px and up):
-  // side panels never take more than ~22–24% of the window each.
-  const [viewportWidth, setViewportWidth] = useState<number>(() => window.innerWidth);
-  useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-  const effectiveLeftWidth = Math.min(leftSidebarWidth, Math.max(230, Math.round(viewportWidth * 0.22)));
-  const effectiveRightWidth = Math.min(rightSidebarWidth, Math.max(250, Math.round(viewportWidth * 0.24)));
-
-  const handleLeftResize = (newWidth: number) => {
-    const clamped = Math.max(220, Math.min(600, newWidth));
-    setLeftSidebarWidth(clamped);
-    localStorage.setItem('trace_sidebar_left_width', clamped.toString());
-  };
-
-  const handleRightResize = (newWidth: number) => {
-    const clamped = Math.max(240, Math.min(650, newWidth));
-    setRightSidebarWidth(clamped);
-    localStorage.setItem('trace_sidebar_right_width', clamped.toString());
-  };
+  const { leftWidth: effectiveLeftWidth, rightWidth: effectiveRightWidth, handleLeftResize, handleRightResize } = usePanelWidths();
 
   // Tabs State
-  const [tabs, setTabs] = useState<Tab[]>([
-    { id: 'tab-graph', type: 'graph', title: 'Interactive Graph' },
-    { id: 'tab-overview', type: 'overview', title: 'Project Overview' },
-  ]);
-  const [activeTabId, setActiveTabId] = useState<string>('tab-graph');
+  const {
+    tabs,
+    setTabs,
+    activeTabId,
+    setActiveTabId,
+    openTab,
+    closeTab,
+    togglePinTab,
+    closeOtherTabs,
+    closeTabsToRight,
+    setTabDirty,
+    renameTab,
+  } = useTabs((type, id) => (type === 'entity' ? selectEntity(id) : selectRelationship(id)));
 
   // Selection State
   const [selectedEntityId, setSelectedEntityId] = useState<string | undefined>(undefined);
@@ -203,7 +150,6 @@ export function App() {
   const [relModalOpen, setRelModalOpen] = useState<boolean>(false);
   const [importDataOpen, setImportDataOpen] = useState<boolean>(false);
   const [importBatch, setImportBatch] = useState<ImportBatch | null>(null);
-  const [whatsNew, setWhatsNew] = useState<ReleaseInfo | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [extractOpen, setExtractOpen] = useState(false);
@@ -211,119 +157,28 @@ export function App() {
   const [tourOpen, setTourOpen] = useState(false);
   const [vaultDialog, setVaultDialog] = useState<{ mode: 'lock' | 'unlock'; id: string; name: string } | null>(null);
   const prefs = usePreferences();
+  /** Tool or sub-panel (e.g. AI proposals) to show in the Tools tab. */
+  const [toolRequest, setToolRequest] = useState<ToolLaunchRequest | undefined>(undefined);
+  /** Temporal "As of" jump requested from Timeline bar click. */
+  const [graphAsOfRequest, setGraphAsOfRequest] = useState<{ date: string; at: number } | undefined>(undefined);
+  const clearGraphAsOfRequest = useCallback(() => setGraphAsOfRequest(undefined), []);
   const [mergeEntityId, setMergeEntityId] = useState<string | null>(null);
   const [mergePreselect, setMergePreselect] = useState<string[]>([]);
 
-  // After the app was updated to a new version, show its release notes once.
-  useEffect(() => {
-    if (initialLoading) return;
-    let lastSeen: string | null = null;
-    try {
-      lastSeen = localStorage.getItem(LAST_SEEN_KEY);
-    } catch {
-      /* storage unavailable: never nag */
-      return;
-    }
-    const remember = () => {
-      try {
-        localStorage.setItem(LAST_SEEN_KEY, __APP_VERSION__);
-      } catch {
-        /* ignore */
-      }
-    };
-    const decision = whatsNewDecision(lastSeen, __APP_VERSION__);
-    if (decision === 'none') return;
-    if (decision === 'record') return remember();
-    let alive = true;
-    fetchReleaseNotes(__APP_VERSION__).then((r) => {
-      if (!alive) return;
-      if (r.status === 'ok') {
-        cacheNotes(r.release);
-        setWhatsNew(r.release);
-        remember();
-      } else if (r.status === 'not-found') {
-        remember(); // nothing published for this version: don't ask again
-      } // network / rate-limit errors: try again next launch
-    });
-    return () => {
-      alive = false;
-    };
-  }, [initialLoading]);
+  const { whatsNew, dismissWhatsNew } = useWhatsNew(!initialLoading);
   const [relModalDefaultSource, setRelModalDefaultSource] = useState<string | undefined>(undefined);
   const [relModalDefaultTarget, setRelModalDefaultTarget] = useState<string | undefined>(undefined);
 
   // Global Quick Sources (independent of project)
-  const [quickSources, setQuickSources] = useState<QuickSource[]>(() => {
-    try {
-      const saved = localStorage.getItem('trace_quick_sources');
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [];
-  });
-
-  const saveQuickSources = useCallback(
-    (newQuickSources: QuickSource[]) => {
-      setQuickSources(newQuickSources);
-      try {
-        localStorage.setItem('trace_quick_sources', JSON.stringify(newQuickSources));
-      } catch (err) {
-        console.error('Failed to save quick sources to localStorage', err);
-      }
-      if (workspace) {
-        storage.saveWorkspace({ ...workspace, quickSources: newQuickSources }).catch(() => {});
-      }
-    },
-    [workspace, storage]
-  );
-
-  const handleAddQuickSource = (qs: Omit<QuickSource, 'id' | 'created_at'>) => {
-    const newEntry: QuickSource = {
-      ...qs,
-      id: `qs-${Date.now().toString(36)}`,
-      created_at: new Date().toISOString(),
-    };
-    const updated = [newEntry, ...quickSources.filter((s) => s.url !== newEntry.url || !s.url)];
-    saveQuickSources(updated);
-    showToast(`Added "${newEntry.title}" to Quick Access`);
-  };
-
-  const handleRemoveQuickSource = (id: string) => {
-    const updated = quickSources.filter((s) => s.id !== id);
-    saveQuickSources(updated);
-    showToast('Removed from Quick Access');
-  };
-
-  const handleTogglePinSource = (sourceId: string) => {
-    if (!projectData) return;
-    const existingIndex = quickSources.findIndex((qs) => qs.id === sourceId || qs.id === `qs-${sourceId}`);
-    if (existingIndex >= 0) {
-      const updated = quickSources.filter((_, idx) => idx !== existingIndex);
-      saveQuickSources(updated);
-      showToast('Removed from Quick Access');
-    } else {
-      const src = projectData.sources.find((s) => s.id === sourceId);
-      if (!src) return;
-      const newEntry: QuickSource = {
-        id: `qs-${src.id}`,
-        title: src.title,
-        url: src.url,
-        source_type: src.source_type,
-        projectId: activeProjectId,
-        created_at: new Date().toISOString(),
-      };
-      saveQuickSources([newEntry, ...quickSources]);
-      showToast(`Pinned "${src.title}" to Quick Access`);
-    }
-  };
-
-  const isSourceQuickPinned = (sourceId: string) => {
-    return quickSources.some((qs) => qs.id === sourceId || qs.id === `qs-${sourceId}`);
-  };
-
-  const handleUpdateQuickSource = (updatedQs: QuickSource) => {
-    const updated = quickSources.map((qs) => (qs.id === updatedQs.id ? updatedQs : qs));
-    saveQuickSources(updated);
-  };
+  const {
+    quickSources,
+    mergeQuickSources,
+    handleAddQuickSource,
+    handleRemoveQuickSource,
+    handleTogglePinSource,
+    isSourceQuickPinned,
+    handleUpdateQuickSource,
+  } = useQuickSources({ workspace, storage, projectData, activeProjectId, showToast: (m) => showToast(m) });
 
   const handleAttachSourceToEntity = async (
     entityId: string,
@@ -488,118 +343,20 @@ export function App() {
   const [activeRunningTransformId, setActiveRunningTransformId] = useState<string | undefined>(undefined);
 
   const handleBatchAddEntitiesAndRelationships = async (
-    newEntities: Array<{
-      id?: string;
-      name: string;
-      type: EntityType;
-      attributes?: Record<string, any>;
-      tags?: string[];
-      position?: { x: number; y: number };
-    }>,
-    newRels: Array<{
-      source_entity: string;
-      target_entity: string;
-      type: string;
-      status?: RelationshipStatus;
-      confidence?: number;
-      evidence?: string[];
-    }>,
+    newEntities: BatchEntityInput[],
+    newRels: BatchRelationshipInput[],
     newPositions?: Record<string, { x: number; y: number }>
   ) => {
     if (!activeProjectId || !projectData) return;
 
-    // Track entity names to IDs for connecting relationships
-    const entityNameToId = new Map<string, string>();
-    projectData.entities.forEach((e) => {
-      entityNameToId.set(e.name.toLowerCase().trim(), e.id);
-      entityNameToId.set(e.id, e.id);
-    });
-
-    const savedEntities: Entity[] = [];
-    const updatedPositions: Record<string, { x: number; y: number }> = {
-      ...(graphPositions || {}),
-    };
-
-    for (let i = 0; i < newEntities.length; i++) {
-      const item = newEntities[i];
-      const normalizedName = item.name.toLowerCase().trim();
-      const existingId = entityNameToId.get(normalizedName);
-
-      if (existingId) {
-        // Map alias to existing ID so relationships connect properly
-        if (item.id) entityNameToId.set(item.id, existingId);
-        continue;
-      }
-
-      const entityId =
-        item.id || `ent-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      entityNameToId.set(normalizedName, entityId);
-      if (item.id) entityNameToId.set(item.id, entityId);
-
-      const now = new Date().toISOString();
-      const entity: Entity = {
-        id: entityId,
-        name: item.name,
-        type: item.type,
-        aliases: [],
-        tags: item.tags || [item.type],
-        attributes: item.attributes || {},
-        created_at: now,
-        updated_at: now,
-        markdownBody: `### Discovered Entity: ${item.name}\n\n- **Type:** ${item.type}\n- **Discovered:** ${new Date().toLocaleString()}\n`,
-      };
-
-      await storage.saveEntity(activeProjectId, entity);
-      savedEntities.push(entity);
-
-      if (item.position) {
-        updatedPositions[entityId] = item.position;
-      }
-    }
-
-    if (newPositions) {
-      Object.assign(updatedPositions, newPositions);
-    }
-
-    // Save relationships
-    const savedRels: Relationship[] = [];
-    for (let i = 0; i < newRels.length; i++) {
-      const relItem = newRels[i];
-      const srcId =
-        entityNameToId.get(relItem.source_entity.toLowerCase().trim()) || relItem.source_entity;
-      const tgtId =
-        entityNameToId.get(relItem.target_entity.toLowerCase().trim()) || relItem.target_entity;
-
-      if (!srcId || !tgtId || srcId === tgtId) continue;
-
-      // Avoid creating duplicates
-      const exists = [...projectData.relationships, ...savedRels].some(
-        (r) =>
-          ((r.source_entity === srcId && r.target_entity === tgtId) ||
-            (!r.directed && r.source_entity === tgtId && r.target_entity === srcId)) &&
-          r.type === relItem.type
-      );
-      if (exists) continue;
-
-      const relId = `rel-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      const rel: Relationship = {
-        id: relId,
-        type: relItem.type,
-        source_entity: srcId,
-        target_entity: tgtId,
-        directed: true,
-        status: relItem.status || 'unverified',
-        confidence: relItem.confidence ?? 0.85,
-        evidence: relItem.evidence || ['OSINT Transform Discovery'],
-        created_at: new Date().toISOString(),
-        markdownBody: `### Discovered Relationship\n\n- **Type:** ${relItem.type}\n- **Evidence:** ${(relItem.evidence || []).join(', ')}\n`,
-      };
-
-      await storage.saveRelationship(activeProjectId, rel);
-      savedRels.push(rel);
-    }
+    const plan = planBatchAdd(projectData, newEntities, newRels, newPositions);
+    for (const entity of plan.entities) await storage.saveEntity(activeProjectId, entity);
+    for (const rel of plan.relationships) await storage.saveRelationship(activeProjectId, rel);
+    const savedEntities = plan.entities;
+    const savedRels = plan.relationships;
 
     // Persist layout positions
+    const updatedPositions: Record<string, { x: number; y: number }> = { ...(graphPositions || {}), ...plan.positions };
     if (Object.keys(updatedPositions).length > 0) {
       await storage.saveGraphLayout(activeProjectId, { positions: updatedPositions });
       setGraphPositions(updatedPositions);
@@ -762,7 +519,7 @@ export function App() {
     try {
       const opened = await storage.openInExplorer(targetId);
       if (opened) {
-        showToast(storage.isDesktop() ? 'Opening in Finder...' : 'Downloaded project archive (.zip)');
+        showToast(storage.isDesktop() ? `Opening ${fileManagerName(platform)}…` : 'Downloaded project archive (.zip)');
       }
     } catch (e) {
       console.error('Failed to open folder:', e);
@@ -770,45 +527,37 @@ export function App() {
     }
   };
 
-  // Project Switcher Dropdown State
-  const [projectSelectorOpen, setProjectSelectorOpen] = useState<boolean>(false);
-  const projectSelectorRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!projectSelectorOpen) return;
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (projectSelectorRef.current && !projectSelectorRef.current.contains(e.target as Node)) {
-        setProjectSelectorOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', handleOutsideClick);
-    return () => window.removeEventListener('pointerdown', handleOutsideClick);
-  }, [projectSelectorOpen]);
-
-  // Hidden File input ref for ZIP import
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  /** Reads a case and its graph layout. All or nothing: rejects when any file cannot be read. */
+  const readWholeCase = useCallback(
+    async (run: LoadRun, id: string) => {
+      const data = await run.guard(storage.getProject(id));
+      if (!data) return null;
+      const layout = await run.guard(storage.getGraphLayout(id)).catch((err) => {
+        throw err instanceof CaseReadError ? err : new CaseReadError('incomplete', ['graph-layout.json']);
+      });
+      return { data, positions: layout.positions || {} };
+    },
+    [storage],
+  );
 
   // Load Workspace and Projects
   const loadWorkspaceData = useCallback(async () => {
+    const run = beginLoading();
+    let wantedId: string | undefined;
+    refreshCloud();
     try {
       setIsLoading(true);
       setLoadingProgress(20);
-      const ws = await storage.getWorkspace();
+      const ws = await run.guard(storage.getWorkspace());
       setWorkspace(ws);
-      if (ws.quickSources && ws.quickSources.length > 0) {
-        setQuickSources((prev) => {
-          const ids = new Set(prev.map((p) => p.id));
-          const newFromWs = ws.quickSources!.filter((s) => !ids.has(s.id));
-          return [...prev, ...newFromWs];
-        });
-      }
+      if (ws.quickSources && ws.quickSources.length > 0) mergeQuickSources(ws.quickSources);
       setLoadingProgress(40);
 
       // Yield thread briefly to keep UI and progress bar completely smooth
       await new Promise((resolve) => setTimeout(resolve, 60));
 
-      let projs = await storage.listProjects();
+      let projs = await run.guard(storage.listProjects());
       const sample = createSampleProject();
       setLoadingProgress(60);
 
@@ -834,7 +583,7 @@ export function App() {
         } catch (e) {
           console.warn('Seeding getting-started error:', e);
         }
-        projs = await storage.listProjects();
+        projs = await run.guard(storage.listProjects());
       }
 
       setProjects(projs);
@@ -843,32 +592,44 @@ export function App() {
 
       let targetProjectId = ws.activeProjectId || sample.project.id;
       if (targetProjectId) {
-        setActiveProjectId(targetProjectId);
-        let data = projs.find((p) => p.id === targetProjectId)?.locked ? null : await storage.getProject(targetProjectId);
-        if (!data) {
+        const read = (id: string) => {
+          wantedId = id;
+          setLoadingCase(id);
+          return readWholeCase(run, id);
+        };
+        let opened = projs.find((p) => p.id === targetProjectId)?.locked ? null : await read(targetProjectId);
+        if (!opened) {
           const firstOpen = projs.find((p) => !p.locked);
           if (firstOpen) {
-            data = await storage.getProject(firstOpen.id);
+            opened = await read(firstOpen.id);
             targetProjectId = firstOpen.id;
-            setActiveProjectId(firstOpen.id);
           }
         }
-        setProjectData(data);
+        if (!run.isCurrent()) return;
+        setActiveProjectId(targetProjectId);
+        setProjectData(opened?.data ?? null);
+        setGraphPositions(opened?.positions ?? {});
         setLoadingProgress(90);
-        const layout = await storage.getGraphLayout(targetProjectId);
-        setGraphPositions(layout.positions || {});
       }
       setLoadingProgress(100);
       await new Promise((resolve) => setTimeout(resolve, 100));
     } catch (err) {
-      console.error('Failed to load workspace:', err);
+      if (!run.isCurrent()) return; // another load took over
+      if (!(err instanceof CaseReadError)) console.error('Failed to load workspace:', err);
+      // Nothing half-read stays on screen, where it could be edited and saved.
+      setProjectData(null);
+      setActiveProjectId(undefined);
+      failLoading(err, wantedId);
     } finally {
-      setIsLoading(false);
-      setTimeout(() => {
-        setInitialLoading(false);
-      }, 250);
+      if (run.isCurrent()) {
+        run.end();
+        setIsLoading(false);
+        setTimeout(() => {
+          setInitialLoading(false);
+        }, 250);
+      }
     }
-  }, [storage]);
+  }, [storage, beginLoading, failLoading, setLoadingCase, refreshCloud, readWholeCase]);
 
   // Change working folder
   const handleChangeWorkingFolder = async () => {
@@ -878,6 +639,9 @@ export function App() {
       if (!selected) return;
       const folderName = selected.split('/').filter(Boolean).pop() || selected;
       showToast(`Switched working folder to ${folderName}`);
+      // The old folder's case must not be edited while the new folder loads: it would be saved there.
+      setProjectData(null);
+      setActiveProjectId(undefined);
       setTabs([
         {
           id: 'graph',
@@ -902,11 +666,14 @@ export function App() {
     const unsubscribe = storage.onStorageChange((event) => {
       const currentId = activeProjectIdRef.current;
       if (currentId) {
-        storage.getProject(currentId).then((data) => {
-          if (data) setProjectData(data);
-        });
+        storage
+          .getProject(currentId)
+          .then((data) => {
+            if (data && activeProjectIdRef.current === currentId) setProjectData(data);
+          })
+          .catch((err) => console.warn('Could not reload the case:', err));
       }
-      storage.listProjects().then(setProjects);
+      storage.listProjects().then(setProjects, (err) => console.warn('Could not list cases:', err));
     });
 
     return () => {
@@ -961,7 +728,7 @@ export function App() {
       }
       // ? or Cmd/Ctrl + /: Open Shortcuts
       if (
-        (e.key === '?' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) ||
+        (e.key === '?' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLElement && e.target.isContentEditable))) ||
         ((e.metaKey || e.ctrlKey) && e.key === '/')
       ) {
         e.preventDefault();
@@ -975,23 +742,38 @@ export function App() {
 
   // Switch Active Project
   const handleSelectProject = async (projectId: string) => {
-    if (projectId === activeProjectId) return;
+    if (projectId === activeProjectId && projectData) {
+      loading.dismiss();
+      return;
+    }
     const target = projects.find((p) => p.id === projectId);
     if (target?.locked) {
       setVaultDialog({ mode: 'unlock', id: target.id, name: target.name });
       return;
     }
+    const run = loading.begin(projectId);
     setIsLoading(true);
-    setActiveProjectId(projectId);
-
-    if (workspace) {
-      await storage.saveWorkspace({ ...workspace, activeProjectId: projectId });
+    let opened: Awaited<ReturnType<typeof readWholeCase>>;
+    try {
+      opened = await readWholeCase(run, projectId);
+      if (!opened) throw new CaseReadError('incomplete', ['project.md']);
+    } catch (err) {
+      if (!run.isCurrent()) return;
+      run.end();
+      setIsLoading(false);
+      loading.fail(err, projectId);
+      return;
     }
-
-    const data = await storage.getProject(projectId);
+    if (!run.isCurrent()) return;
+    run.end();
+    // The open case changes only now: until here every edit still belongs to the previous one.
+    const { data, positions } = opened;
+    setActiveProjectId(projectId);
     setProjectData(data);
-    const layout = await storage.getGraphLayout(projectId);
-    setGraphPositions(layout.positions || {});
+    setGraphPositions(positions);
+    if (workspace) {
+      storage.saveWorkspace({ ...workspace, activeProjectId: projectId }).catch((err) => console.warn('Could not remember the open case:', err));
+    }
 
     // Reset tabs to default for new project
     setTabs([
@@ -1002,156 +784,26 @@ export function App() {
     setSelectedEntityId(undefined);
     setSelectedRelationshipId(undefined);
     setIsLoading(false);
-    showToast(`Switched to project: ${data?.project.name}`);
+    showToast(`Switched to project: ${data.project.name}`);
   };
 
-  // Tab Navigation Actions
-  const openTab = (
-    type: TabType,
-    targetId?: string,
-    title?: string,
-    options?: { isPreview?: boolean; isPinned?: boolean }
-  ) => {
-    const tabId = targetId ? `tab-${type}-${targetId}` : `tab-${type}`;
-    const existingIndex = tabs.findIndex((t) => t.id === tabId);
-
-    if (existingIndex >= 0) {
-      if (options?.isPinned) {
-        setTabs((prev) => {
-          const target = prev.find((t) => t.id === tabId);
-          if (!target) return prev;
-          const updated = { ...target, isPinned: true, isPreview: false };
-          const others = prev.filter((t) => t.id !== tabId);
-          const pinned = others.filter((t) => t.isPinned);
-          const unpinned = others.filter((t) => !t.isPinned);
-          return [...pinned, updated, ...unpinned];
-        });
-      } else if (options?.isPreview === false) {
-        setTabs((prev) =>
-          prev.map((t) => (t.id === tabId ? { ...t, isPreview: false } : t))
-        );
-      }
-      setActiveTabId(tabId);
-    } else {
-      const defaultTitle =
-        title ||
-        (type === 'graph'
-          ? 'Interactive Graph'
-          : type === 'overview'
-          ? 'Project Overview'
-          : type === 'search'
-          ? 'Full-Text Search'
-          : type === 'tools'
-          ? 'Tools'
-          : type === 'timeline'
-          ? 'Timeline'
-          : `${type.toUpperCase()} Record`);
-
-      const wantsPreview =
-        options?.isPreview ?? (type === 'entity' || type === 'relationship' || type === 'source' || type === 'note');
-
-      // Check if there is an unpinned, clean preview tab that can be replaced (like VS Code!)
-      const replaceablePreviewIndex = tabs.findIndex(
-        (t) =>
-          t.isPreview &&
-          !t.isDirty &&
-          !t.isPinned &&
-          t.type !== 'graph' &&
-          t.type !== 'overview' &&
-          t.type !== 'search' &&
-          t.type !== 'tools' &&
-          t.type !== 'timeline'
-      );
-
-      const newTab: Tab = {
-        id: tabId,
-        type,
-        targetId,
-        title: defaultTitle,
-        isPinned: options?.isPinned ?? false,
-        isPreview: wantsPreview,
-        isDirty: false,
-      };
-
-      if (newTab.isPinned) {
-        // Pinned tab joins pinned section after existing pinned tabs
-        setTabs((prev) => {
-          const pinned = prev.filter((t) => t.isPinned);
-          const unpinned = prev.filter((t) => !t.isPinned);
-          return [...pinned, newTab, ...unpinned];
-        });
-      } else if (wantsPreview && replaceablePreviewIndex >= 0) {
-        setTabs((prev) => {
-          const updated = [...prev];
-          updated[replaceablePreviewIndex] = newTab;
-          return updated;
-        });
-      } else {
-        setTabs((prev) => [...prev, newTab]);
-      }
-      setActiveTabId(tabId);
-    }
-
-    if (type === 'entity' && targetId) selectEntity(targetId);
-    else if (type === 'relationship' && targetId) selectRelationship(targetId);
+  /** Opens a record of the current case in a tab, titled after the record. */
+  const openEntityTab = (id: string) => {
+    const e = projectData?.entities.find((ent) => ent.id === id);
+    openTab('entity', id, e ? e.name : id);
   };
-
-  const closeTab = (tabId: string) => {
-    const nextTabs = tabs.filter((t) => t.id !== tabId);
-    setTabs(nextTabs);
-
-    if (activeTabId === tabId) {
-      setActiveTabId(nextTabs.length ? nextTabs[nextTabs.length - 1].id : '');
-    }
+  const openRelationshipTab = (id: string) => {
+    const r = projectData?.relationships.find((rel) => rel.id === id);
+    openTab('relationship', id, r ? `Rel: ${r.type}` : id);
   };
-
-  const togglePinTab = (tabId: string) => {
-    setTabs((prev) => {
-      const target = prev.find((t) => t.id === tabId);
-      if (!target) return prev;
-      const willPin = !target.isPinned;
-      const updated: Tab = {
-        ...target,
-        isPinned: willPin,
-        isPreview: false,
-      };
-      const others = prev.filter((t) => t.id !== tabId);
-      const pinned = others.filter((t) => t.isPinned);
-      const unpinned = others.filter((t) => !t.isPinned);
-
-      if (willPin) {
-        // Becomes first if no pinned existed, or placed after existing pinned tabs
-        return [...pinned, updated, ...unpinned];
-      } else {
-        // When unpinning, moves to start of unpinned tabs
-        return [...pinned, updated, ...unpinned];
-      }
-    });
+  const openSourceTab = (id: string) => {
+    const src = projectData?.sources.find((x) => x.id === id);
+    openTab('source', id, src ? src.title : id);
   };
-
-  const closeOtherTabs = (tabId: string) => {
-    setTabs((prev) => prev.filter((t) => t.id === tabId || t.isPinned));
-    setActiveTabId(tabId);
+  const openNoteTab = (id: string) => {
+    const n = projectData?.notes.find((nt) => nt.id === id);
+    openTab('note', id, n ? n.title : id);
   };
-
-  const closeTabsToRight = (tabId: string) => {
-    const idx = tabs.findIndex((t) => t.id === tabId);
-    if (idx < 0) return;
-    setTabs((prev) => prev.filter((t, i) => i <= idx || t.isPinned));
-    setActiveTabId(tabId);
-  };
-
-  const setTabDirty = (tabId: string, isDirty: boolean) => {
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === tabId ? { ...t, isDirty, isPreview: isDirty ? false : t.isPreview } : t
-      )
-    );
-  };
-
-  /** Keeps an open tab's title in step with the record it shows. */
-  const renameTab = (tabId: string, title: string) =>
-    setTabs((prev) => (prev.some((t) => t.id === tabId && t.title !== title) ? prev.map((t) => (t.id === tabId ? { ...t, title } : t)) : prev));
 
   // Entity Actions
   const handleSaveEntity = async (entity: Entity, opts?: { auto?: boolean }) => {
@@ -1238,6 +890,35 @@ export function App() {
     setProjectData(updated);
     markSaved();
     if (!opts?.auto) showToast(`Relationship "${rel.type}" saved`);
+  };
+
+  /**
+   * Saves a change made in the inspector. The case in memory is updated first, so
+   * a second edit made right away builds on this one.
+   */
+  const handleInspectorSaveEntity = async (entity: Entity) => {
+    if (!activeProjectId) return;
+    const updated = { ...entity, updated_at: new Date().toISOString() };
+    setProjectData((prev) => (prev ? { ...prev, entities: prev.entities.map((e) => (e.id === updated.id ? updated : e)) } : prev));
+    await saveFromInspector(activeProjectId, () => storage.saveEntity(activeProjectId, updated));
+  };
+
+  const handleInspectorSaveRelationship = async (rel: Relationship) => {
+    if (!activeProjectId) return;
+    setProjectData((prev) => (prev ? { ...prev, relationships: prev.relationships.map((r) => (r.id === rel.id ? rel : r)) } : prev));
+    await saveFromInspector(activeProjectId, () => storage.saveRelationship(activeProjectId, rel));
+  };
+
+  const saveFromInspector = async (projectId: string, save: () => Promise<unknown>) => {
+    try {
+      await save();
+      markSaved();
+    } catch (err) {
+      console.error('Inspector save failed:', err);
+      showToast('Could not save the change');
+      // Show what is really stored.
+      setProjectData(await storage.getProject(projectId));
+    }
   };
 
   // Inspector shortcuts ------------------------------------------------------
@@ -1481,17 +1162,59 @@ export function App() {
     });
   };
 
-  // Import external tool output (reviewed in ImportDataModal). Only creates
-  // records; existing entities are referenced, never rewritten.
+  // Persist approved import / AI proposal records. Only creates new records;
+  // existing entities are referenced, never rewritten.
+  const persistImportRecords = async (projectId: string, records: ImportRecords) => {
+    await storage.saveSource(projectId, records.source);
+    for (const src of records.attachedSources ?? []) await storage.saveSource(projectId, src);
+    for (const ent of records.entities) await storage.saveEntity(projectId, ent);
+    for (const rel of records.relationships) await storage.saveRelationship(projectId, rel);
+    for (const note of records.notes ?? []) await storage.saveNote(projectId, note);
+  };
+
+  // Import external tool output (reviewed in ImportDataModal).
   const handleCommitImport = async (records: ImportRecords) => {
     if (!activeProjectId) return;
-    await storage.saveSource(activeProjectId, records.source);
-    for (const ent of records.entities) await storage.saveEntity(activeProjectId, ent);
-    for (const rel of records.relationships) await storage.saveRelationship(activeProjectId, rel);
+    await window.electronAPI?.history
+      ?.snapshot(activeProjectId, `Before importing ${importBatch?.tool || 'tool output'}`, 'import')
+      .catch(() => null);
+    await persistImportRecords(activeProjectId, records);
+    if (importBatch) markBatchAdded(importBatch);
     const updated = await storage.getProject(activeProjectId);
     setProjectData(updated);
     await loadWorkspaceData();
-    showToast(`Imported ${records.entities.length} entities, ${records.relationships.length} relationships`);
+    const parts = [
+      `${records.entities.length} entities`,
+      `${records.relationships.length} relationships`,
+      records.notes?.length ? `${records.notes.length} notes` : '',
+      records.attachedSources?.length ? `${records.attachedSources.length} sources` : '',
+    ].filter(Boolean);
+    showToast(`Imported ${parts.join(', ')}`);
+  };
+
+  // Apply approved AI proposals from Tools -> AI proposals: creates a History
+  // snapshot first, writes new Candidate records tagged "mcp", and dequeues applied items.
+  const handleApplyAiProposals = async (records: ImportRecords, appliedProposalIds: string[]) => {
+    if (!activeProjectId) return;
+    await window.electronAPI?.history
+      ?.snapshot(activeProjectId, 'Before applying AI proposals', 'import')
+      .catch(() => null);
+    await persistImportRecords(activeProjectId, records);
+    if (appliedProposalIds.length > 0) {
+      await window.electronAPI?.mcp?.removeProposals(activeProjectId, appliedProposalIds).catch(() => 0);
+    }
+    const updated = await storage.getProject(activeProjectId);
+    setProjectData(updated);
+    await loadWorkspaceData();
+    markSaved();
+    const countLabel = (n: number, one: string, many: string) => (n ? `${n} ${n === 1 ? one : many}` : '');
+    const parts = [
+      countLabel(records.entities.length, 'entity', 'entities'),
+      countLabel(records.relationships.length, 'link', 'links'),
+      countLabel(records.notes?.length ?? 0, 'note', 'notes'),
+      countLabel(records.attachedSources?.length ?? 0, 'source', 'sources'),
+    ].filter(Boolean);
+    showToast(`Applied AI proposals (${parts.join(', ') || 'linked to existing'}) — previous version saved in History`);
   };
 
   // Import an investigation from a .zip, a folder, or a project.md. Always
@@ -1507,113 +1230,31 @@ export function App() {
     );
   };
 
-  const importCaseFiles = async (files: BundleFile[], origin: string) => {
-    showToast('Importing investigation…');
-    const bundle = await readCaseBundle(files, origin);
-    await finishCaseImport(await storage.importProjectBundle(bundle));
-  };
-
-  const reportImportError = (err: unknown) => {
-    console.error('Import failed:', err);
-    alert(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
-  };
-
-  /** mode: 'any' = one native dialog for .zip / folder / project.md (macOS), else a specific kind. */
-  const handleImportInvestigation = async (mode: 'any' | 'zip' | 'folder') => {
-    const api = window.electronAPI;
-    if (isElectron && api?.pickImport) {
-      try {
-        const sel = await api.pickImport(mode);
-        if (!sel) return;
-        if (!sel.ok) {
-          alert(`Import failed: ${sel.error}`);
-          return;
-        }
-        if (sel.kind === 'zip') await importCaseFiles(await zipToBundleFiles(sel.data.buffer.slice(sel.data.byteOffset, sel.data.byteOffset + sel.data.byteLength) as ArrayBuffer), sel.name);
-        else await importCaseFiles(textFilesToBundleFiles(sel.files), sel.name);
-      } catch (err) {
-        reportImportError(err);
-      }
-      return;
-    }
-    (mode === 'folder' ? folderInputRef : fileInputRef).current?.click();
-  };
-
-  const handleImportFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      await importCaseFiles(await zipToBundleFiles(await file.arrayBuffer()), file.name.replace(/\.zip$/i, ''));
-    } catch (err) {
-      reportImportError(err);
-    } finally {
-      if (fileInputRef.current) fileInputRef.current.value = '';
-    }
-  };
-
-  const handleImportFolderChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const list = e.target.files;
-    if (!list || list.length === 0) return;
-    try {
-      await importCaseFiles(fileListToBundleFiles(list), '');
-    } catch (err) {
-      reportImportError(err);
-    } finally {
-      if (folderInputRef.current) folderInputRef.current.value = '';
-    }
-  };
+  const { importInvestigation: handleImportInvestigation, hiddenInputs: importInputs } = useCaseImport({
+    storage,
+    isElectron,
+    onImported: finishCaseImport,
+    showToast,
+  });
 
   // macOS shows one dialog for everything; other platforms and the browser offer archive and folder separately.
   const importOneDialog = isElectron && isMac;
 
-  const currentProject = projects.find((p) => p.id === activeProjectId);
   const activeTab: Tab | undefined = tabs.find((t) => t.id === activeTabId) || tabs[0];
 
   return (
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-obsidian-bg text-obsidian-text font-sans relative">
-      {/* App Startup Loading Screen */}
       {initialLoading && (
-        <div
-          className="fixed inset-0 z-[100] bg-[var(--t-bg)] flex flex-col items-center justify-center select-none"
-          style={{ WebkitAppRegion: 'drag' as any }}
+        <StartupScreen
+          progress={loading.files?.total ? 60 + (loading.files.done / loading.files.total) * 30 : loadingProgress}
+          showBuildId={isElectron}
         >
-          <div className="w-64 flex flex-col gap-2">
-            <div className="flex items-baseline justify-between">
-              <span className="text-[12px] font-semibold tracking-[0.08em] text-zinc-200">TRACE</span>
-              <span className="text-[10px] font-mono text-zinc-500">{__APP_VERSION__}</span>
-            </div>
-            <div className="h-px w-full bg-zinc-800 overflow-hidden">
-              <div
-                className="h-full bg-[var(--t-accent)] transition-[width] duration-200 ease-out"
-                style={{ width: `${Math.min(100, Math.max(8, loadingProgress))}%` }}
-              />
-            </div>
-            {isElectron && (
-              <div className="text-[10px] font-mono text-zinc-600 truncate select-text" title={`Build ID (UTC time – commit)\n${__BUILD_ID__}`}>
-                build {__BUILD_ID__}
-              </div>
-            )}
-          </div>
-        </div>
+          {loading.slow && <LoadingDetails cloudService={loading.cloudService} files={loading.files} onCancel={loading.cancel} />}
+        </StartupScreen>
       )}
 
-      {/* Hidden File Input for ZIP Import */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".zip"
-        onChange={handleImportFileChange}
-        className="hidden"
-      />
-      <input
-        ref={folderInputRef}
-        type="file"
-        // @ts-expect-error non-standard but widely supported folder picker
-        webkitdirectory=""
-        multiple
-        onChange={handleImportFolderChange}
-        className="hidden"
-      />
+      {/* Hidden file inputs for importing a case (browser build) */}
+      {importInputs}
 
       {/* Title bar: window chrome, investigation context, document tabs */}
       <header
@@ -1634,139 +1275,17 @@ export function App() {
           </button>
         </div>
 
-        {/* Investigation switcher */}
-        <div
-          ref={projectSelectorRef}
-          className="relative flex items-stretch shrink-0 border-r border-[var(--t-border)]"
-          style={{ WebkitAppRegion: 'no-drag' as any }}
-        >
-          <button
-            type="button"
-            onClick={() => setProjectSelectorOpen(!projectSelectorOpen)}
-            className={`flex items-center gap-1.5 px-2.5 max-w-[260px] text-[12px] hover:bg-[var(--t-hover)] ${
-              projectSelectorOpen ? 'bg-[var(--t-hover)]' : ''
-            }`}
-            title={currentProject?.name}
-          >
-            <span className="t-label !text-[9.5px] shrink-0">Case</span>
-            <span className="font-medium text-zinc-100 truncate">
-              {currentProject ? currentProject.name : 'Select investigation'}
-            </span>
-            <ChevronDown className="w-3 h-3 text-zinc-500 shrink-0" />
-          </button>
-
-          {projectSelectorOpen && (
-            <div className="t-menu absolute top-full left-0 mt-px w-80 z-50">
-              <div className="px-2.5 pt-1 pb-1.5 flex items-center justify-between">
-                <span className="t-label">Investigations</span>
-                <span className="text-[10px] text-zinc-500 font-mono">{projects.length}</span>
-              </div>
-              <div className="max-h-64 overflow-y-auto">
-                {projects.map((p) => {
-                  const isActive = p.id === activeProjectId;
-                  return (
-                    <button
-                      type="button"
-                      key={p.id}
-                      onClick={() => {
-                        handleSelectProject(p.id);
-                        setProjectSelectorOpen(false);
-                      }}
-                      className="t-menu-item"
-                    >
-                      <span className="w-3 shrink-0">{isActive && <Check />}</span>
-                      <span className="truncate flex-1">{p.name}</span>
-                      {p.locked ? (
-                        <span className="text-[10px] flex items-center gap-1 opacity-70 shrink-0" title="Encrypted. Click to unlock.">
-                          <Lock className="w-3 h-3" /> locked
-                        </span>
-                      ) : (
-                        <span className="text-[10px] font-mono opacity-60 shrink-0">{p.entityCount}</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="t-menu-sep" />
-              <button
-                type="button"
-                onClick={() => {
-                  setProjectSelectorOpen(false);
-                  setProjectModalOpen(true);
-                }}
-                className="t-menu-item"
-              >
-                <Plus />
-                <span>New investigation…</span>
-              </button>
-              {importOneDialog ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProjectSelectorOpen(false);
-                    handleImportInvestigation('any');
-                  }}
-                  className="t-menu-item"
-                  title="Choose a case folder, a .zip archive or a project.md file"
-                >
-                  <Upload />
-                  <span>Import investigation…</span>
-                </button>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProjectSelectorOpen(false);
-                      handleImportInvestigation('zip');
-                    }}
-                    className="t-menu-item"
-                    title="Open a case archive (.zip) exported from TRACE"
-                  >
-                    <Upload />
-                    <span>Import investigation (.zip)…</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setProjectSelectorOpen(false);
-                      handleImportInvestigation('folder');
-                    }}
-                    className="t-menu-item"
-                    title="Open a case folder that contains project.md"
-                  >
-                    <Folder />
-                    <span>Import investigation folder…</span>
-                  </button>
-                </>
-              )}
-              {storage.isDesktop() && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProjectSelectorOpen(false);
-                    handleChangeWorkingFolder();
-                  }}
-                  className="t-menu-item"
-                >
-                  <Folder />
-                  <span>Choose working folder…</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setProjectSelectorOpen(false);
-                  handleOpenInExplorer(activeProjectId);
-                }}
-                className="t-menu-item"
-              >
-                <FolderOpen />
-                <span>{storage.isDesktop() ? 'Reveal in Finder' : 'Download project files'}</span>
-              </button>
-            </div>
-          )}
-        </div>
+        <InvestigationSwitcher
+          projects={projects}
+          activeProjectId={activeProjectId}
+          importOneDialog={importOneDialog}
+          isDesktop={storage.isDesktop()}
+          onSelectProject={handleSelectProject}
+          onNewProject={() => setProjectModalOpen(true)}
+          onImport={handleImportInvestigation}
+          onChangeWorkingFolder={storage.isDesktop() ? handleChangeWorkingFolder : undefined}
+          onReveal={() => handleOpenInExplorer(activeProjectId)}
+        />
 
         {/* Document tabs */}
         <div className="flex-1 min-w-0 flex items-stretch">
@@ -1862,7 +1381,7 @@ export function App() {
             onOpenShortcuts={() => setShortcutsModalOpen(true)}
             width={effectiveLeftWidth}
             onResize={handleLeftResize}
-            onResetWidth={() => handleLeftResize(270)}
+            onResetWidth={() => handleLeftResize(292)}
           />
         )}
 
@@ -1876,55 +1395,70 @@ export function App() {
             </div>
           )}
 
-          {!isLoading && !projectData && (
-            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center text-xs text-obsidian-muted gap-3">
-              <p>No active investigation project loaded.</p>
-              <button
-                type="button"
-                onClick={() => {
-                  localStorage.clear();
-                  window.location.reload();
-                }}
-                className="t-btn"
-              >
-                Reset and reload workspace
-              </button>
+          {isLoading && loading.slow && !initialLoading && (
+            <CaseLoadingPanel
+              caseName={projects.find((p) => p.id === loading.caseId)?.name}
+              cloudService={loading.cloudService}
+              files={loading.files}
+              onCancel={loading.cancel}
+            />
+          )}
+
+          {!isLoading && loading.problem && (
+            <CaseProblemPanel
+              problem={loading.problem}
+              caseName={loading.problem.caseId && (projects.find((p) => p.id === loading.problem?.caseId)?.name ?? loading.problem.caseId)}
+              cloudService={loading.cloudService}
+              others={projects.filter((p) => !p.locked && p.id !== loading.problem?.caseId)}
+              openCaseName={projectData?.project.name}
+              onRetry={() => (loading.problem?.caseId ? handleSelectProject(loading.problem.caseId) : loadWorkspaceData())}
+              onOpen={handleSelectProject}
+              onBack={loading.dismiss}
+            />
+          )}
+
+          {!isLoading && !projectData && !loading.problem && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--t-bg)]">
+              <EmptyState
+                title="No active investigation loaded"
+                description="Create a new investigation or reset the local workspace state to reload."
+                actions={
+                  <>
+                    <button type="button" onClick={() => setProjectModalOpen(true)} className="t-btn t-btn-primary">
+                      New investigation
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        localStorage.clear();
+                        window.location.reload();
+                      }}
+                      className="t-btn"
+                    >
+                      Reset workspace
+                    </button>
+                  </>
+                }
+              />
             </div>
           )}
 
           {projectData && !activeTab && (
-            <div className="absolute inset-0 flex items-center justify-center bg-[var(--t-bg)]">
-              <div className="w-[300px] text-[12px]">
-                <div className="t-label mb-2 px-2">Open</div>
-                {[
-                  { label: 'Graph', hint: '⌘G', run: () => openTab('graph', undefined, 'Interactive Graph') },
-                  { label: 'Case brief', hint: '⌘O', run: () => openTab('overview', undefined, 'Project Overview') },
-                  { label: 'Full-text search', hint: '⌘F', run: () => openTab('search', undefined, 'Full-Text Search') },
-                  { label: 'Go to anything…', hint: '⌘K', run: () => setCommandPaletteOpen(true) },
-                ].map((a) => (
-                  <button key={a.label} type="button" onClick={a.run} className="t-row w-full !h-[26px] !px-2 justify-between rounded-[3px]">
-                    <span>{a.label}</span>
-                    <span className="t-kbd">{a.hint}</span>
-                  </button>
-                ))}
-                <div className="t-label mt-4 mb-2 px-2">Create</div>
-                {[
-                  { label: 'New entity…', run: () => setEntityModalOpen(true) },
-                  { label: 'New relationship…', run: () => setRelModalOpen(true) },
-                  { label: 'New investigation…', run: () => setProjectModalOpen(true) },
-                  { label: importOneDialog ? 'Import investigation…' : 'Import investigation (.zip)…', run: () => handleImportInvestigation(importOneDialog ? 'any' : 'zip') },
-                  ...(importOneDialog ? [] : [{ label: 'Import investigation folder…', run: () => handleImportInvestigation('folder') }]),
-                ].map((a) => (
-                  <button key={a.label} type="button" onClick={a.run} className="t-row w-full !h-[26px] !px-2 rounded-[3px]">
-                    {a.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <WorkspaceStart
+              importOneDialog={importOneDialog}
+              onOpenGraph={() => openTab('graph', undefined, 'Interactive Graph')}
+              onOpenOverview={() => openTab('overview', undefined, 'Project Overview')}
+              onOpenSearch={() => openTab('search', undefined, 'Full-Text Search')}
+              onOpenPalette={() => setCommandPaletteOpen(true)}
+              onNewEntity={() => setEntityModalOpen(true)}
+              onNewRelationship={() => setRelModalOpen(true)}
+              onNewProject={() => setProjectModalOpen(true)}
+              onImport={handleImportInvestigation}
+            />
           )}
 
           {projectData && activeTab && (
-            <>
+            <div key={`${activeProjectId ?? ''}:${activeTab.id}:${activeTab.type}`} className="h-full w-full t-view-enter">
               {activeTab.type === 'graph' && (
                 <GraphView
                   projectData={projectData}
@@ -1936,18 +1470,9 @@ export function App() {
                   onSelectRelationship={(id) => {
                     selectRelationship(id);
                   }}
-                  onOpenEntity={(id) => {
-                    const e = projectData.entities.find((ent) => ent.id === id);
-                    openTab('entity', id, e ? e.name : id);
-                  }}
-                  onOpenRelationship={(id) => {
-                    const r = projectData.relationships.find((rel) => rel.id === id);
-                    openTab('relationship', id, r ? `Rel: ${r.type}` : id);
-                  }}
-                  onOpenNote={(id) => {
-                    const n = projectData.notes.find((nt) => nt.id === id);
-                    openTab('note', id, n ? n.title : id);
-                  }}
+                  onOpenEntity={openEntityTab}
+                  onOpenRelationship={openRelationshipTab}
+                  onOpenNote={openNoteTab}
                   onCreateEntity={() => setEntityModalOpen(true)}
                   onCreateRelationshipFromEntity={(sourceId, targetId) => {
                     setRelModalDefaultSource(sourceId);
@@ -1963,6 +1488,13 @@ export function App() {
                   onConfirmRelationship={handleConfirmRelationship}
                   onBatchAddEntitiesAndRelationships={handleBatchAddEntitiesAndRelationships}
                   onCreateEntityAtPosition={handleCreateEntityAtPosition}
+                  onRunToolOnEntities={(toolId, entityIds) => {
+                    if (entityIds[0]) selectEntity(entityIds[0]);
+                    setToolRequest({ toolId, entityIds, at: Date.now() });
+                    openTab('tools', undefined, 'Tools');
+                  }}
+                  asOfRequest={graphAsOfRequest}
+                  onAsOfRequestHandled={clearGraphAsOfRequest}
                   activeRunningTransformId={activeRunningTransformId}
                 />
               )}
@@ -1985,10 +1517,7 @@ export function App() {
                   onExtractText={() => setExtractOpen(true)}
                   onExportGraph={() => setExportGraphOpen(true)}
                   onLockCase={storage.isDesktop() && projectData ? () => setVaultDialog({ mode: 'lock', id: projectData.project.id, name: projectData.project.name }) : undefined}
-                  onOpenEntity={(id) => {
-                    const e = projectData.entities.find((ent) => ent.id === id);
-                    openTab('entity', id, e ? e.name : id);
-                  }}
+                  onOpenEntity={openEntityTab}
                   onOpenInExplorer={() => handleOpenInExplorer()}
                 />
               )}
@@ -1998,9 +1527,15 @@ export function App() {
                   const entity = projectData.entities.find((e) => e.id === activeTab.targetId);
                   if (!entity) {
                     return (
-                      <div className="p-8 text-center text-obsidian-dim">
-                        Entity not found or has been deleted.
-                      </div>
+                      <EmptyState
+                        title="Entity not found"
+                        description="This entity has been deleted or moved in another version of the case."
+                        actions={
+                          <button type="button" onClick={() => closeTab(activeTab.id)} className="t-btn">
+                            Close tab
+                          </button>
+                        }
+                      />
                     );
                   }
                   return (
@@ -2009,14 +1544,8 @@ export function App() {
                       projectData={projectData}
                       onSave={handleSaveEntity}
                       onDelete={handleDeleteEntity}
-                      onOpenEntity={(id) => {
-                        const e = projectData.entities.find((ent) => ent.id === id);
-                        openTab('entity', id, e ? e.name : id);
-                      }}
-                      onOpenRelationship={(id) => {
-                        const r = projectData.relationships.find((rel) => rel.id === id);
-                        openTab('relationship', id, r ? `Rel: ${r.type}` : id);
-                      }}
+                      onOpenEntity={openEntityTab}
+                      onOpenRelationship={openRelationshipTab}
                       onCreateRelationship={(sourceId) => {
                         setRelModalDefaultSource(sourceId);
                         setRelModalOpen(true);
@@ -2037,9 +1566,15 @@ export function App() {
                   const rel = projectData.relationships.find((r) => r.id === activeTab.targetId);
                   if (!rel) {
                     return (
-                      <div className="p-8 text-center text-obsidian-dim">
-                        Relationship not found or has been deleted.
-                      </div>
+                      <EmptyState
+                        title="Relationship not found"
+                        description="This relationship has been deleted or merged."
+                        actions={
+                          <button type="button" onClick={() => closeTab(activeTab.id)} className="t-btn">
+                            Close tab
+                          </button>
+                        }
+                      />
                     );
                   }
                   return (
@@ -2048,14 +1583,8 @@ export function App() {
                       projectData={projectData}
                       onSave={handleSaveRelationship}
                       onDelete={handleDeleteRelationship}
-                      onOpenEntity={(id) => {
-                        const e = projectData.entities.find((ent) => ent.id === id);
-                        openTab('entity', id, e ? e.name : id);
-                      }}
-                      onOpenSource={(id) => {
-                        const s = projectData.sources.find((src) => src.id === id);
-                        openTab('source', id, s ? s.title : id);
-                      }}
+                      onOpenEntity={openEntityTab}
+                      onOpenSource={openSourceTab}
                       onShowInGraph={(id) => {
                         selectRelationship(id);
                         openTab('graph', undefined, 'Interactive Graph');
@@ -2070,9 +1599,15 @@ export function App() {
                   const src = projectData.sources.find((s) => s.id === activeTab.targetId);
                   if (!src) {
                     return (
-                      <div className="p-8 text-center text-obsidian-dim">
-                        Source not found or has been deleted.
-                      </div>
+                      <EmptyState
+                        title="Source not found"
+                        description="This source record has been deleted from the case."
+                        actions={
+                          <button type="button" onClick={() => closeTab(activeTab.id)} className="t-btn">
+                            Close tab
+                          </button>
+                        }
+                      />
                     );
                   }
                   return (
@@ -2082,14 +1617,8 @@ export function App() {
                       projectData={projectData}
                       onSave={handleSaveSource}
                       onDelete={handleDeleteSource}
-                      onOpenRelationship={(id) => {
-                        const r = projectData.relationships.find((rel) => rel.id === id);
-                        openTab('relationship', id, r ? `Rel: ${r.type}` : id);
-                      }}
-                      onOpenEntity={(id) => {
-                        const e = projectData.entities.find((ent) => ent.id === id);
-                        openTab('entity', id, e ? e.name : id);
-                      }}
+                      onOpenRelationship={openRelationshipTab}
+                      onOpenEntity={openEntityTab}
                       isQuickPinned={isSourceQuickPinned(src.id)}
                       onToggleQuickPin={() => handleTogglePinSource(src.id)}
                     />
@@ -2102,9 +1631,15 @@ export function App() {
                   const note = projectData.notes.find((n) => n.id === activeTab.targetId);
                   if (!note) {
                     return (
-                      <div className="p-8 text-center text-obsidian-dim">
-                        Note not found or has been deleted.
-                      </div>
+                      <EmptyState
+                        title="Note not found"
+                        description="This note has been deleted from the case."
+                        actions={
+                          <button type="button" onClick={() => closeTab(activeTab.id)} className="t-btn">
+                            Close tab
+                          </button>
+                        }
+                      />
                     );
                   }
                   return (
@@ -2113,10 +1648,7 @@ export function App() {
                       projectData={projectData}
                       onSave={handleSaveNote}
                       onDelete={handleDeleteNote}
-                      onOpenEntity={(id) => {
-                        const e = projectData.entities.find((ent) => ent.id === id);
-                        openTab('entity', id, e ? e.name : id);
-                      }}
+                      onOpenEntity={openEntityTab}
                     />
                   );
                 })()
@@ -2133,19 +1665,24 @@ export function App() {
                     setMergePreselect(others);
                     setMergeEntityId(id);
                   }}
+                  onRunTool={(toolId, entityIds) => {
+                    if (entityIds[0]) selectEntity(entityIds[0]);
+                    setToolRequest({ toolId, entityIds, at: Date.now() });
+                    openTab('tools', undefined, 'Tools');
+                  }}
                 />
               )}
 
               {activeTab.type === 'timeline' && projectData && (
                 <TimelineView
                   projectData={projectData}
-                  onOpenRelationship={(id) => {
-                    const r = projectData.relationships.find((rel) => rel.id === id);
-                    openTab('relationship', id, r ? `Rel: ${r.type}` : id);
-                  }}
-                  onOpenSource={(id) => {
-                    const src = projectData.sources.find((x) => x.id === id);
-                    openTab('source', id, src ? src.title : id);
+                  onOpenRelationship={openRelationshipTab}
+                  onOpenSource={openSourceTab}
+                  onOpenGraphAsOf={(date, relationshipId) => {
+                    selectRelationship(relationshipId);
+                    setGraphAsOfRequest({ date, at: Date.now() });
+                    openTab('graph', undefined, 'Interactive Graph');
+                    showToast(`Showing Graph as of ${date}`);
                   }}
                 />
               )}
@@ -2154,10 +1691,13 @@ export function App() {
                 <ToolsView
                   projectData={projectData}
                   selectedEntityId={selectedEntityId}
+                  request={toolRequest}
+                  caseName={(id) => projects.find((p) => p.id === id)?.name ?? id}
                   onReviewBatch={(batch) => {
                     setImportBatch(batch);
                     setImportDataOpen(true);
                   }}
+                  onApplyProposals={handleApplyAiProposals}
                 />
               )}
 
@@ -2180,7 +1720,7 @@ export function App() {
                   }}
                 />
               )}
-            </>
+            </div>
           )}
         </div>
       </main>
@@ -2198,29 +1738,25 @@ export function App() {
           projectData={projectData}
           selectedEntityId={selectedEntityId}
           selectedRelationshipId={selectedRelationshipId}
-          onOpenEntity={(id) => {
-            const e = projectData.entities.find((ent) => ent.id === id);
-            openTab('entity', id, e ? e.name : id);
-          }}
-          onOpenRelationship={(id) => {
-            const r = projectData.relationships.find((rel) => rel.id === id);
-            openTab('relationship', id, r ? `Rel: ${r.type}` : id);
-          }}
-          onOpenSource={(id) => {
-            const s = projectData.sources.find((src) => src.id === id);
-            openTab('source', id, s ? s.title : id);
-          }}
+          onOpenEntity={openEntityTab}
+          onOpenRelationship={openRelationshipTab}
+          onOpenSource={openSourceTab}
           onCreateRelationship={(sourceId) => {
             setRelModalDefaultSource(sourceId);
             setRelModalOpen(true);
           }}
-          onOpenNote={(id) => {
-            const n = projectData.notes.find((nt) => nt.id === id);
-            openTab('note', id, n ? n.title : id);
-          }}
+          onOpenNote={openNoteTab}
           onAddNoteForEntity={handleAddNoteForEntity}
           onAddEvidence={handleAddEvidence}
           onRunTransform={handleRunTransformFromSidebar}
+          onSaveEntity={handleInspectorSaveEntity}
+          onSaveRelationship={handleInspectorSaveRelationship}
+          onMergeEntity={(id) => setMergeEntityId(id)}
+          onOpenTool={(entityId, toolId) => {
+            selectEntity(entityId);
+            setToolRequest({ toolId, entityIds: [entityId], at: Date.now() });
+            openTab('tools', undefined, 'Tools');
+          }}
           activeRunningTransformId={activeRunningTransformId}
           width={effectiveRightWidth}
           onResize={handleRightResize}
@@ -2231,17 +1767,19 @@ export function App() {
 
       {projectData && activeProjectId && (
         <Scratchpad
-          projectId={activeProjectId}
+          // The loaded case, not the one being opened: text is always saved where it was typed.
+          projectId={projectData.project.id}
           notes={projectData.notes}
           onSave={async (text) => {
+            const caseId = projectData.project.id;
             const now = new Date().toISOString();
             const existing = projectData.notes.find((n) => n.id === SCRATCH_ID);
             const note: Note = existing
               ? { ...existing, markdownBody: text, updated_at: now }
               : { id: SCRATCH_ID, type: 'note', title: 'Scratchpad', tags: ['scratchpad'], created_at: now, updated_at: now, markdownBody: text };
-            await storage.saveNote(activeProjectId, note);
+            await storage.saveNote(caseId, note);
             // Keep the loaded case in step without a full reload (the editor is mid-typing).
-            setProjectData((prev) => (prev ? { ...prev, notes: [...prev.notes.filter((n) => n.id !== SCRATCH_ID), note] } : prev));
+            setProjectData((prev) => (prev?.project.id === caseId ? { ...prev, notes: [...prev.notes.filter((n) => n.id !== SCRATCH_ID), note] } : prev));
             markSaved();
           }}
           onExtract={(text) => {
@@ -2254,6 +1792,11 @@ export function App() {
             setImportDataOpen(true);
           }}
           onOpenAsNote={() => openTab('note', SCRATCH_ID, 'Scratchpad')}
+          onOpenWikilink={(target) => {
+            const entity = projectData.entities.find((e) => e.id === target || e.name.toLowerCase() === target.toLowerCase());
+            if (entity) openEntityTab(entity.id);
+            else showToast(`No entity called “${target}” in this case`);
+          }}
         />
       )}
 
@@ -2262,6 +1805,7 @@ export function App() {
         selectedEntityId={selectedEntityId}
         selectedRelationshipId={selectedRelationshipId}
         isDesktop={storage.isDesktop()}
+        cloudService={loading.cloudService}
         isLoading={isLoading}
         message={toastMessage}
       />
@@ -2327,6 +1871,10 @@ export function App() {
           autosave: prefs.autosave,
           projects: projects.map((p) => ({ id: p.id, name: p.name, active: p.id === activeProjectId })),
           go: (t) => openTab(t, undefined, { graph: 'Interactive Graph', overview: 'Project Overview', search: 'Full-Text Search', timeline: 'Timeline', records: 'Records', tools: 'Tools' }[t]),
+          aiProposals: () => {
+            setToolRequest({ view: 'proposals', at: Date.now() });
+            openTab('tools', undefined, 'Tools');
+          },
           newEntity: () => setEntityModalOpen(true),
           newRelationship: () => setRelModalOpen(true),
           newSource: createSource,
@@ -2461,7 +2009,7 @@ export function App() {
 
       <ReportModal isOpen={reportOpen} onClose={() => setReportOpen(false)} projectData={projectData} onDone={showToast} />
 
-      <WhatsNewModal release={whatsNew} onClose={() => setWhatsNew(null)} />
+      <WhatsNewModal release={whatsNew} onClose={dismissWhatsNew} />
 
       <ImportDataModal
         isOpen={importDataOpen}

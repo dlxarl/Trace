@@ -1,0 +1,140 @@
+name: Release
+
+# Pushing a version tag (v0.4.0-beta.1) builds Trace on macOS, Windows and Linux
+# and puts the files into a draft GitHub release. Publishing the draft is manual.
+# Pull requests that touch packaging, and manual runs, only build: the files stay
+# available as artifacts of the run and no release is created.
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['package.json', 'package-lock.json', 'electron-builder.json', 'build/**', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tag matches package.json
+        if: github.ref_type == 'tag'
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "$version" ]; then
+            echo "::error file=package.json::Tag $GITHUB_REF_NAME does not match the version in package.json ($version)"
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: mac, os: macos-latest, args: --mac --arm64 --x64 }
+          - { name: win, os: windows-latest, args: --win --x64 }
+          - { name: linux, os: ubuntu-latest, args: --linux --x64 }
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+
+      # The npm scripts use "VAR=value command", which cmd.exe cannot run.
+      - name: Use Git Bash for npm scripts
+        if: runner.os == 'Windows'
+        run: echo 'NPM_CONFIG_SCRIPT_SHELL=C:\Program Files\Git\bin\bash.exe' >> "$GITHUB_ENV"
+
+      - run: npm run build:electron
+
+      # On a tag, electron-builder would otherwise try to publish by itself.
+      - name: Package
+        run: npx electron-builder ${{ matrix.args }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - run: node build/renameArtifacts.cjs
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: trace-${{ matrix.name }}
+          path: |
+            release/Trace-*.dmg
+            release/Trace-*.zip
+            release/Trace-*.exe
+            release/Trace-*.AppImage
+            release/Trace-*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  draft:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Check that every build is present
+        working-directory: files
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          missing=0
+          for suffix in mac-arm64.dmg mac-arm64.zip mac-x86_64.dmg mac-x86_64.zip \
+                        win-x86_64.exe win-x86_64.zip linux-x86_64.AppImage linux-x86_64.tar.gz; do
+            if [ ! -s "Trace-$version-$suffix" ]; then
+              echo "::error::Trace-$version-$suffix was not built"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]
+          sha256sum Trace-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update the draft release
+        working-directory: files
+        run: |
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" != "true" ]; then
+              echo "::error::Release $GITHUB_REF_NAME is already published; its files are left unchanged"
+              exit 1
+            fi
+            gh release upload "$GITHUB_REF_NAME" --clobber -- *
+          else
+            flags=(--draft --verify-tag --generate-notes --title "Trace ${GITHUB_REF_NAME#v}")
+            # 0.4.0-beta.1 is a pre-release, 0.4.0 is not.
+            case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+            gh release create "$GITHUB_REF_NAME" "${flags[@]}" -- *
+          fi

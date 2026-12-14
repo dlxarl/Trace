@@ -148,7 +148,7 @@ export function admiraltyCode(s: { reliability?: string; credibility?: string })
 /** One file of a preserved copy of a source, with its SHA-256. */
 export interface EvidenceFile {
   name: string;
-  kind: 'screenshot' | 'pdf' | 'mhtml';
+  kind: 'screenshot' | 'pdf' | 'mhtml' | 'text' | 'ocr';
   sha256: string;
   bytes: number;
 }

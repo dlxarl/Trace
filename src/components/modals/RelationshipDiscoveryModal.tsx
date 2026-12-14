@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { useEscapeKey } from '@/components/common/Dialog';
+import { Dialog } from '@/components/common/Dialog';
 import { Entity, Relationship, EntityType, RelationshipStatus } from '@/types';
 import { EntityIcon, getEntityTypeColor } from '@/components/common/EntityIcon';
 import {
@@ -85,7 +85,6 @@ export const RelationshipDiscoveryModal: React.FC<RelationshipDiscoveryModalProp
     });
   }, [allSuggestions, minConfidence, activeCategory, searchQuery]);
 
-  useEscapeKey(isOpen, onClose);
   if (!isOpen) return null;
 
   const toggleSelect = (id: string) => {
@@ -163,259 +162,199 @@ export const RelationshipDiscoveryModal: React.FC<RelationshipDiscoveryModalProp
   ];
 
   return (
-    <div className="fixed inset-0 z-[70] bg-[var(--t-overlay)] flex items-center justify-center p-4">
-      <div className="bg-[var(--t-raised)] border border-obsidian-border rounded max-w-2xl w-full shadow-popover flex flex-col max-h-[85vh] overflow-hidden">
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-obsidian-border bg-[var(--t-panel)]">
-          <div className="flex items-center space-x-2.5">
-            <div className="w-8 h-8 rounded bg-purple-500/20 border border-purple-500/40 flex items-center justify-center text-purple-400">
-              <ScanSearch className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-sm font-bold text-white flex items-center space-x-2">
-                <span>Relationship Discovery</span>
-                <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                  {allSuggestions.length} found
-                </span>
-              </h2>
-              <p className="text-[11px] text-obsidian-muted">
-                Heuristics scan for shared surnames, phones, corporate domains, and attributes.
-              </p>
-            </div>
+    <Dialog
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Relationship discovery"
+      subtitle={`${allSuggestions.length} candidate${allSuggestions.length === 1 ? '' : 's'}`}
+      width={680}
+      footer={
+        <>
+          <div className="flex items-center gap-2 mr-auto text-[11px] text-zinc-500">
+            <span>
+              <strong className="text-zinc-100 font-mono tabular-nums">{selectedIds.size}</strong> of {filteredSuggestions.length} selected
+            </span>
+            {filteredSuggestions.length > 0 && (
+              <>
+                <button type="button" onClick={selectAll} className="text-[var(--t-accent-strong)] hover:underline">
+                  Select all
+                </button>
+                <span>·</span>
+                <button type="button" onClick={deselectAll} className="hover:text-zinc-200">
+                  Clear
+                </button>
+              </>
+            )}
           </div>
+          <button type="button" onClick={onClose} className="t-btn">
+            Cancel
+          </button>
           <button
             type="button"
-            onClick={onClose}
-            className="p-1 text-obsidian-dim hover:text-white rounded-lg hover:bg-white/5 transition-colors"
+            disabled={selectedIds.size === 0}
+            onClick={() => handleApply('confirmed')}
+            className="t-btn"
+            title="Add selected links directly as Confirmed"
           >
-            <X className="w-4 h-4" />
+            <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Add confirmed</span>
           </button>
+          <button
+            type="button"
+            disabled={selectedIds.size === 0}
+            onClick={() => handleApply('unverified')}
+            className="t-btn t-btn-primary"
+            title="Add selected links as Unverified so you can verify them later"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            <span>Add as unverified ({selectedIds.size})</span>
+          </button>
+        </>
+      }
+    >
+      <div className="px-3.5 py-2.5 border-b border-[var(--t-border)] bg-[var(--t-panel)] space-y-2">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Filter by entity name, attribute or evidence…"
+              aria-label="Filter discovered relationships"
+              className="t-input !pl-7"
+            />
+          </div>
+          <label className="flex items-center gap-1.5 text-[11px] text-zinc-400 shrink-0 px-2 h-[24px] rounded-[3px] border border-[var(--t-border)] bg-[var(--t-bg)]">
+            <span>Min confidence</span>
+            <input
+              type="range"
+              min="30"
+              max="90"
+              step="5"
+              value={minConfidence}
+              onChange={(e) => setMinConfidence(Number(e.target.value))}
+              className="w-16 accent-[var(--t-accent)]"
+            />
+            <span className="font-mono text-zinc-200 tabular-nums w-8 text-right">{minConfidence}%</span>
+          </label>
         </div>
 
-        {/* Filter bar */}
-        <div className="px-5 py-2.5 border-b border-obsidian-borderSubtle bg-[var(--t-panel)] space-y-2">
-          {/* Search & Confidence Slider */}
-          <div className="flex items-center space-x-3">
-            <div className="relative flex-1">
-              <Search className="w-3.5 h-3.5 text-obsidian-dim absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter by entity name, attribute or evidence..."
-                className="w-full pl-8 pr-3 py-1 bg-[var(--t-bg)] border border-obsidian-border rounded-lg text-xs text-obsidian-text placeholder:text-obsidian-dim focus:outline-none focus:border-[var(--t-accent)]"
-              />
-            </div>
-
-            <div className="flex items-center space-x-1.5 text-[11px] text-obsidian-dim shrink-0 bg-[var(--t-bg)] px-2 py-1 rounded-lg border border-obsidian-border">
-              <span>Min Conf:</span>
-              <input
-                type="range"
-                min="30"
-                max="90"
-                step="5"
-                value={minConfidence}
-                onChange={(e) => setMinConfidence(Number(e.target.value))}
-                className="w-16 accent-purple-500 cursor-pointer"
-              />
-              <span className="font-mono text-purple-300 w-7 text-right">{minConfidence}%</span>
-            </div>
-          </div>
-
-          {/* Category Tabs */}
-          <div className="flex items-center space-x-1 overflow-x-auto pb-0.5 scrollbar-none">
-            {categories.map((cat) => {
-              const Icon = cat.icon;
-              const active = activeCategory === cat.id;
-              if (cat.id !== 'all' && cat.count === 0) return null;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setActiveCategory(cat.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs flex items-center space-x-1.5 shrink-0 transition-colors ${
-                    active
-                      ? 'bg-purple-600/30 text-purple-200 border border-purple-500/50 font-medium'
-                      : 'text-obsidian-dim hover:text-white hover:bg-white/5 border border-transparent'
-                  }`}
-                >
-                  <Icon className="w-3 h-3" />
-                  <span>{cat.label}</span>
-                  <span className="text-[10px] opacity-60">({cat.count})</span>
-                </button>
-              );
-            })}
-          </div>
+        <div className="flex items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden">
+          {categories.map((cat) => {
+            const Icon = cat.icon;
+            const active = activeCategory === cat.id;
+            if (cat.id !== 'all' && cat.count === 0) return null;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setActiveCategory(cat.id)}
+                className={`px-2 h-[22px] rounded-[3px] border text-[11px] flex items-center gap-1.5 shrink-0 ${
+                  active
+                    ? 'bg-[var(--t-active)] text-zinc-100 border-[var(--t-accent)] font-medium'
+                    : 'text-zinc-500 hover:text-zinc-200 border-[var(--t-border)] hover:bg-[var(--t-hover)]'
+                }`}
+              >
+                <Icon className="w-3 h-3" />
+                <span>{cat.label}</span>
+                <span className="font-mono text-[10px] text-zinc-500 tabular-nums">{cat.count}</span>
+              </button>
+            );
+          })}
         </div>
+      </div>
 
-        {/* List of Suggestions */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-2">
-          {filteredSuggestions.length > 0 ? (
-            filteredSuggestions.map((sug) => {
-              const isChecked = selectedIds.has(sug.id);
-              const colorA = getEntityTypeColor(sug.sourceEntityType);
-              const colorB = getEntityTypeColor(sug.targetEntityType);
+      <div className="p-3.5 space-y-2">
+        {filteredSuggestions.length > 0 ? (
+          filteredSuggestions.map((sug) => {
+            const isChecked = selectedIds.has(sug.id);
+            const colorA = getEntityTypeColor(sug.sourceEntityType);
+            const colorB = getEntityTypeColor(sug.targetEntityType);
 
-              return (
-                <div
-                  key={sug.id}
-                  onClick={() => toggleSelect(sug.id)}
-                  className={`p-3 rounded border transition-colors cursor-pointer select-none ${
-                    isChecked
-                      ? 'bg-purple-950/20 border-purple-500/40 shadow-sm'
-                      : 'bg-[var(--t-panel)]/70 border-obsidian-borderSubtle hover:border-obsidian-border hover:bg-[var(--t-hover)]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-3">
-                    {/* Checkbox */}
-                    <div className="flex items-center space-x-3 min-w-0 flex-1">
-                      <div
-                        className={`w-4 h-4 rounded flex items-center justify-center shrink-0 transition-colors ${
-                          isChecked
-                            ? 'bg-purple-600 text-on-accent'
-                            : 'border border-obsidian-border bg-[var(--t-bg)]'
-                        }`}
-                      >
-                        {isChecked && <Check className="w-3 h-3" />}
-                      </div>
-
-                      {/* Source Entity */}
-                      <div className="flex items-center space-x-1.5 min-w-0">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: colorA }}
-                        />
-                        <span className="text-xs font-semibold text-white truncate max-w-[130px]">
-                          {sug.sourceEntityName}
-                        </span>
-                        <span className="text-[10px] text-obsidian-dim uppercase font-mono">
-                          {sug.sourceEntityType}
-                        </span>
-                      </div>
-
-                      {/* Arrow & Suggested Relation Type */}
-                      <div className="flex items-center space-x-1 shrink-0 px-2 py-0.5 rounded-full bg-[var(--t-active)] border border-obsidian-border text-[10px] text-purple-300 font-mono">
-                        <span>{sug.suggestedType}</span>
-                        <ArrowRight className="w-2.5 h-2.5 text-obsidian-dim" />
-                      </div>
-
-                      {/* Target Entity */}
-                      <div className="flex items-center space-x-1.5 min-w-0">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: colorB }}
-                        />
-                        <span className="text-xs font-semibold text-white truncate max-w-[130px]">
-                          {sug.targetEntityName}
-                        </span>
-                        <span className="text-[10px] text-obsidian-dim uppercase font-mono">
-                          {sug.targetEntityType}
-                        </span>
-                      </div>
+            return (
+              <div
+                key={sug.id}
+                role="checkbox"
+                aria-checked={isChecked}
+                tabIndex={0}
+                onClick={() => toggleSelect(sug.id)}
+                onKeyDown={(e) => {
+                  if (e.key === ' ' || e.key === 'Enter') {
+                    e.preventDefault();
+                    toggleSelect(sug.id);
+                  }
+                }}
+                className={`p-2.5 rounded-[3px] border cursor-pointer select-none ${
+                  isChecked
+                    ? 'bg-[var(--t-active)] border-[var(--t-accent)]'
+                    : 'bg-[var(--t-bg)] border-[var(--t-border)] hover:border-[var(--t-border-hover)] hover:bg-[var(--t-hover)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div
+                      className={`w-3.5 h-3.5 rounded-[2px] flex items-center justify-center shrink-0 ${
+                        isChecked ? 'bg-[var(--t-accent-fill)] text-[var(--t-on-accent)]' : 'border border-[var(--t-border-strong)] bg-[var(--t-panel)]'
+                      }`}
+                    >
+                      {isChecked && <Check className="w-2.5 h-2.5" />}
                     </div>
 
-                    {/* Confidence & Unverified Badge */}
-                    <div className="flex items-center space-x-2 shrink-0">
-                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30 flex items-center space-x-1">
-                        <ShieldAlert className="w-2.5 h-2.5" />
-                        <span>Unverified</span>
-                      </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="t-swatch" style={{ backgroundColor: colorA }} />
+                      <span className="font-medium text-zinc-100 truncate max-w-[140px]">{sug.sourceEntityName}</span>
+                      <span className="text-[10px] text-zinc-500 uppercase font-mono">{sug.sourceEntityType}</span>
+                    </div>
 
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">
-                        {sug.confidence}%
-                      </span>
+                    <div className="flex items-center gap-1 shrink-0 px-1.5 h-[18px] rounded-[2px] bg-[var(--t-panel)] border border-[var(--t-border)] text-[10.5px] text-zinc-300 font-mono">
+                      <span>{sug.suggestedType}</span>
+                      <ArrowRight className="w-2.5 h-2.5 text-zinc-500" />
+                    </div>
+
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="t-swatch" style={{ backgroundColor: colorB }} />
+                      <span className="font-medium text-zinc-100 truncate max-w-[140px]">{sug.targetEntityName}</span>
+                      <span className="text-[10px] text-zinc-500 uppercase font-mono">{sug.targetEntityType}</span>
                     </div>
                   </div>
 
-                  {/* Evidence explanation */}
-                  <div className="mt-2 pt-2 border-t border-white/5 flex items-center justify-between text-[11px] text-zinc-400">
-                    <div className="flex items-center space-x-1.5 truncate">
-                      <span className="text-purple-400 font-medium">Evidence:</span>
-                      <span className="truncate text-zinc-300 font-mono">{sug.evidence}</span>
-                    </div>
-                    <span className="text-[10px] text-obsidian-dim capitalize">
-                      rule: {sug.category}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-[10px] px-1.5 h-[18px] rounded-[2px] bg-[var(--t-panel)] text-amber-400 border border-[var(--t-border)] inline-flex items-center gap-1">
+                      <ShieldAlert className="w-2.5 h-2.5" />
+                      <span>Unverified</span>
+                    </span>
+                    <span className="text-[10.5px] font-mono tabular-nums px-1.5 h-[18px] inline-flex items-center rounded-[2px] bg-[var(--t-panel)] border border-[var(--t-border)] text-zinc-300">
+                      {sug.confidence}%
                     </span>
                   </div>
                 </div>
-              );
-            })
-          ) : (
-            <div className="py-12 text-center space-y-2">
-              <ScanSearch className="w-8 h-8 text-obsidian-dim mx-auto stroke-1" />
-              <div className="text-xs font-medium text-obsidian-muted">
-                {allSuggestions.length === 0
-                  ? 'No potential relationships discovered yet'
-                  : 'No suggestions match your filters'}
+
+                <div className="mt-2 pt-1.5 border-t border-[var(--t-border-subtle)] flex items-center justify-between text-[11px] text-zinc-400">
+                  <div className="flex items-center gap-1.5 truncate">
+                    <span className="text-zinc-500">Shared value:</span>
+                    <span className="truncate text-zinc-200 font-mono">{sug.evidence}</span>
+                  </div>
+                  <span className="text-[10.5px] text-zinc-500 font-mono">rule: {sug.category}</span>
+                </div>
               </div>
-              <p className="text-[11px] text-obsidian-dim max-w-sm mx-auto">
-                {allSuggestions.length === 0
-                  ? 'Add more entities with attributes (phones, emails, domains, organizations, surnames) to run discovery.'
-                  : 'Try lowering the minimum confidence threshold or clearing the search filter.'}
-              </p>
+            );
+          })
+        ) : (
+          <div className="py-10 text-center space-y-1.5">
+            <ScanSearch className="w-6 h-6 text-zinc-500 mx-auto" />
+            <div className="text-[12.5px] font-medium text-zinc-200">
+              {allSuggestions.length === 0 ? 'No candidate relationships discovered yet' : 'No suggestions match these filters'}
             </div>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-obsidian-border bg-[var(--t-panel)] flex items-center justify-between text-xs">
-          <div className="flex items-center space-x-3">
-            <span className="text-obsidian-dim text-[11px]">
-              <strong className="text-white font-mono">{selectedIds.size}</strong> of{' '}
-              {filteredSuggestions.length} selected
-            </span>
-            <button
-              type="button"
-              onClick={selectAll}
-              className="text-purple-400 hover:text-purple-300 text-[11px] font-medium"
-            >
-              Select All
-            </button>
-            <span className="text-obsidian-dim text-[10px]">•</span>
-            <button
-              type="button"
-              onClick={deselectAll}
-              className="text-obsidian-dim hover:text-white text-[11px]"
-            >
-              Deselect All
-            </button>
+            <p className="text-[11.5px] text-zinc-500 max-w-sm mx-auto leading-relaxed">
+              {allSuggestions.length === 0
+                ? 'Add entities with shared attributes (phones, emails, domains, organizations, or surnames) to scan for links.'
+                : 'Lower the minimum confidence threshold or clear the filter query.'}
+            </p>
           </div>
-
-          <div className="flex items-center space-x-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 text-obsidian-muted hover:text-white hover:bg-white/5 rounded-lg transition-colors"
-            >
-              Cancel
-            </button>
-
-            {/* Direct Confirmation Button */}
-            <button
-              type="button"
-              disabled={selectedIds.size === 0}
-              onClick={() => handleApply('confirmed')}
-              className="px-3 py-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 rounded-lg font-medium transition-colors disabled:opacity-50 flex items-center space-x-1"
-              title="Add selected links directly as Confirmed"
-            >
-              <CheckCheck className="w-3.5 h-3.5" />
-              <span>Confirm Directly</span>
-            </button>
-
-            {/* Primary: Mark as Unverified (as requested by user) */}
-            <button
-              type="button"
-              disabled={selectedIds.size === 0}
-              onClick={() => handleApply('unverified')}
-              className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-zinc-950 font-semibold rounded-lg shadow-sm transition-colors disabled:opacity-50 flex items-center space-x-1.5"
-              title="Add selected links as unverified so user can review/confirm later"
-            >
-              <ShieldAlert className="w-3.5 h-3.5" />
-              <span>Add as Unverified ({selectedIds.size})</span>
-            </button>
-          </div>
-        </div>
+        )}
       </div>
-    </div>
+    </Dialog>
   );
 };

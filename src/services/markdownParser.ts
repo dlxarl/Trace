@@ -36,7 +36,8 @@ export function parseMarkdownFrontmatter(rawContent: string): ParsedMarkdown {
   }
 
   const yamlString = match[1].trim();
-  const content = match[2];
+  // The blank line after the header and the last line break belong to the file, not to the text.
+  const content = match[2].replace(/^\r?\n/, '').replace(/\r?\n$/, '');
 
   let frontmatter: Record<string, any> = {};
   try {
@@ -72,7 +73,7 @@ export function serializeMarkdownFrontmatter(
     sortKeys: false,
   }).trim();
 
-  return `---\n${yamlStr}\n---\n\n${content.trim()}\n`;
+  return `---\n${yamlStr}\n---\n\n${content}\n`;
 }
 
 // Entity Serializers & Parsers
@@ -377,7 +378,7 @@ export function serializeNoteFile(note: Note): string {
   }
 
   const defaultBody = `# ${note.title}\n\nAdd note content here...`;
-  return serializeMarkdownFrontmatter(frontmatter, note.markdownBody || defaultBody);
+  return serializeMarkdownFrontmatter(frontmatter, note.markdownBody ?? defaultBody);
 }
 
 // Project Serializers & Parsers

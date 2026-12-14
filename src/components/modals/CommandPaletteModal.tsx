@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDialogA11y } from '@/components/common/Dialog';
 import { ProjectData, TabType } from '@/types';
 import { EntityIcon } from '@/components/common/EntityIcon';
 import { Search, FileText, StickyNote, CornerDownLeft } from 'lucide-react';
@@ -49,8 +50,10 @@ export function scoreMatch(query: string, ...fields: (string | undefined)[]): nu
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ isOpen, onClose, projectData, commands, onOpenTab }) => {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  useDialogA11y(isOpen, onClose, dialogRef);
   const [recent, setRecent] = useState<string[]>(() => loadRecent());
 
   useEffect(() => {
@@ -154,7 +157,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ isOpen
   let lastSection = '';
   return (
     <div className="fixed inset-0 z-[70] bg-[var(--t-overlay)] flex items-start justify-center pt-24 p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-label="Command palette" className="bg-[var(--t-panel)] border border-[var(--t-border-strong)] rounded-[4px] max-w-xl w-full shadow-popover overflow-hidden text-[12px] flex flex-col">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
+        tabIndex={-1}
+        className="t-dialog-enter bg-[var(--t-panel)] border border-[var(--t-border-strong)] rounded-[4px] max-w-xl w-full shadow-popover overflow-hidden text-[12px] flex flex-col outline-none"
+      >
         <div className="flex items-center px-3.5 py-3 border-b border-[var(--t-border)]">
           <Search className="w-4 h-4 text-zinc-500 mr-2.5" />
           <input

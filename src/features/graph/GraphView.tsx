@@ -1,65 +1,48 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react';
 import cytoscape, { Core, EventObject } from 'cytoscape';
 import {
-  Entity,
   EntityType,
   ENTITY_TYPES,
-  EVIDENCE_CLASSES,
-  evidenceClassOf,
   parsePartialDate,
   ProjectData,
-  Relationship,
   RelationshipStatus,
   RELATIONSHIP_STATUSES,
 } from '@/types';
-import { activeAt } from './asOf';
-import { EntityIcon, getEntityTypeColor, getEntityTypeLabel } from '@/components/common/EntityIcon';
-import { graphIconFor } from './graphIcons';
 import { buildGraphStyle } from './graphStyle';
 import { registerGraphSnapshot } from './graphSnapshot';
 import { useTheme } from '@/services/theme';
-import { StatusGlyph } from '@/components/common/StatusBadge';
 import {
   Maximize2,
   RotateCcw,
   Search,
-  Filter,
   SlidersHorizontal,
-  BookmarkCheck,
-  Eye,
-  EyeOff,
-  Crosshair,
   Plus,
   Share2,
-  Trash2,
-  ExternalLink,
   Layers,
   Save,
-  Copy,
-  Hash,
   FileText,
-  StickyNote,
   X,
   Tag,
   ChevronDown,
   ScanSearch,
-  CheckCheck,
   Activity,
-  Boxes,
-  Zap,
   MousePointer,
-  Grid,
   CircleDot,
   GitFork,
-  ArrowDownLeft,
-  ArrowUpRight,
-  FolderTree,
+  Crosshair,
+  EyeOff,
+  Lasso,
+  ListTree,
+  Redo2,
+  Undo2,
+  Map as MapIcon,
+  Network,
 } from 'lucide-react';
+import { EmptyState } from '@/components/common/EmptyState';
+import type { ToolId } from '@/services/tools/catalog';
 import { RelationshipDiscoveryModal } from '@/components/modals/RelationshipDiscoveryModal';
 import { EntityPalette } from './EntityPalette';
 import { TransformConsole } from './TransformConsole';
-import { getTransformsForEntity, TRANSFORMS_REGISTRY } from '@/services/transforms/registry';
-import { TransformDefinition, TransformLogEntry } from '@/services/transforms/types';
 import {
   computeForceLayout,
   defaultIterations,
@@ -70,12 +53,34 @@ import {
 } from './forceLayout';
 import {
   GRAPH_PALETTES,
-  GRAPH_EDGE_STYLE,
-  GRAPH_NODE_COLORS,
-  graphNodeColor,
-  nodeDiameter,
 } from './graphTheme';
-import { Select } from '@/components/common/Select';
+import { buildGraphElements } from './graphElements';
+import { DroppedEntityPrompt } from './DroppedEntityPrompt';
+import { useTransformRunner } from './useTransformRunner';
+import { GraphFilterPanel } from './GraphFilterPanel';
+import { nodesWithin, type GraphFocus } from './focusMode';
+import { collapseGroups, computeIslandLayout, groupEntities, type GroupBy } from './nodeGroups';
+import { GraphGroupMenu } from './GraphGroupMenu';
+import { GraphIslands } from './GraphIslands';
+import { LassoOverlay } from './LassoOverlay';
+import { pointInPolygon } from './lasso';
+import type { Point } from './layoutHistory';
+import { useLayoutHistory } from './useLayoutHistory';
+import { GraphFocusBar } from './GraphFocusBar';
+import { GraphLegend } from './GraphLegend';
+import { GraphMinimap } from './GraphMinimap';
+import { useStoredFlag } from '@/hooks/useStoredFlag';
+import { GraphLayoutSwitch } from './GraphLayoutSwitch';
+import { GraphContextMenu, type GraphContextMenuState } from './GraphContextMenu';
+import { ConnectionDragOverlay, type ConnectionDrag } from './ConnectionDragOverlay';
+import { EdgeHoverCard, NodeHoverCard, type NodeHover } from './GraphHoverCards';
+import type { BatchEntityInput, BatchRelationshipInput } from '@/services/caseActions/batchAdd';
+
+/** Edges drawn by the graph itself: no relationship of the case stands behind them. */
+const isSyntheticEdge = (id: string) => /^(edge-coll|rel-note-|group-edge-)/.test(id);
+
+/** From this many nodes on, effects that repaint every element are skipped. */
+const LARGE_GRAPH = 1500;
 
 const ToolSep: React.FC = () => <div className="w-px h-4 bg-[var(--t-border)] mx-1 shrink-0" />;
 
@@ -106,22 +111,8 @@ interface GraphViewProps {
     }>
   ) => void;
   onBatchAddEntitiesAndRelationships?: (
-    newEntities: Array<{
-      id?: string;
-      name: string;
-      type: EntityType;
-      attributes?: Record<string, any>;
-      tags?: string[];
-      position?: { x: number; y: number };
-    }>,
-    newRels: Array<{
-      source_entity: string;
-      target_entity: string;
-      type: string;
-      status?: RelationshipStatus;
-      confidence?: number;
-      evidence?: string[];
-    }>,
+    newEntities: BatchEntityInput[],
+    newRels: BatchRelationshipInput[],
     newPositions?: Record<string, { x: number; y: number }>
   ) => Promise<void> | void;
   onCreateEntityAtPosition?: (
@@ -130,24 +121,17 @@ interface GraphViewProps {
     name?: string
   ) => Promise<void> | void;
   onConfirmRelationship?: (relationshipId: string) => void;
+  onRunToolOnEntities?: (toolId: ToolId, entityIds: string[]) => void;
+  /** External request (e.g. from Timeline bar click) to filter the graph "As of" an ISO date. */
+  asOfRequest?: { date: string; at: number };
+  /** The request was taken over; it must not come back when the graph is opened again. */
+  onAsOfRequestHandled?: () => void;
   activeRunningTransformId?: string;
 }
 
-interface ContextMenuState {
-  visible: boolean;
-  x: number;
-  y: number;
-  targetType: 'background' | 'node' | 'edge';
-  targetId?: string;
-  isNote?: boolean;
-}
+type ContextMenuState = GraphContextMenuState;
 
-interface HoveredNodeState {
-  id: string;
-  x: number;
-  y: number;
-  isNote?: boolean;
-}
+type HoveredNodeState = NodeHover;
 
 export const GraphView: React.FC<GraphViewProps> = ({
   projectData,
@@ -169,11 +153,16 @@ export const GraphView: React.FC<GraphViewProps> = ({
   onBatchAddEntitiesAndRelationships,
   onCreateEntityAtPosition,
   onConfirmRelationship,
+  onRunToolOnEntities,
+  asOfRequest,
+  onAsOfRequestHandled,
   activeRunningTransformId,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
+  /** Same instance as cyRef, for children that must re-render when it appears. */
+  const [cyInstance, setCyInstance] = useState<Core | null>(null);
   const activeLayoutRef = useRef<cytoscape.Layouts | null>(null);
 
   // Discovery Modal state
@@ -184,13 +173,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const [sizeByDegree, setSizeByDegree] = useState<boolean>(true);
   const [clusterLeaves, setClusterLeaves] = useState<boolean>(false);
   const [selectionMenuOpen, setSelectionMenuOpen] = useState<boolean>(false);
-  const [transformLogs, setTransformLogs] = useState<TransformLogEntry[]>([]);
-  const [isRunningTransform, setIsRunningTransform] = useState<boolean>(false);
-  const [activeRunningTransform, setActiveRunningTransform] = useState<{
-    name: string;
-    entityName: string;
-    entityId: string;
-  } | null>(null);
+  const [lassoActive, setLassoActive] = useState<boolean>(false);
+  const [groupMenuOpen, setGroupMenuOpen] = useState<boolean>(false);
+  const [groupBy, setGroupBy] = useState<GroupBy>('none');
+  const [collapsedGroupIds, setCollapsedGroupIds] = useState<Set<string>>(new Set());
 
   // Dropped entity prompt from Palette
   const [droppedEntityPrompt, setDroppedEntityPrompt] = useState<{
@@ -200,7 +186,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
     screenX: number;
     screenY: number;
   } | null>(null);
-  const [droppedEntityName, setDroppedEntityName] = useState<string>('');
 
   // Responsive container width tracking
   const [containerWidth, setContainerWidth] = useState<number>(1000);
@@ -229,14 +214,23 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const [layoutName, setLayoutName] = useState<string>('force');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [filterPanelOpen, setFilterPanelOpen] = useState<boolean>(false);
-  const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const [focus, setFocus] = useState<GraphFocus | null>(null);
+  const [legendOpen, toggleLegend] = useStoredFlag('trace.graph.legend', false);
+  const [minimapOpen, toggleMinimap] = useStoredFlag('trace.graph.minimap', true);
   const [hiddenNodeIds, setHiddenNodeIds] = useState<Set<string>>(new Set());
   const [showNotesOnGraph, setShowNotesOnGraph] = useState<boolean>(true);
   const [showEdgeLabels, setShowEdgeLabels] = useState<boolean>(false);
 
   // "As of" date: hides links that were not in effect then (undated links stay).
-  const [asOf, setAsOf] = useState<string>('');
+  const [asOf, setAsOf] = useState<string>(asOfRequest?.date ?? '');
   const asOfValid = !!parsePartialDate(asOf);
+
+  useEffect(() => {
+    if (asOfRequest) {
+      setAsOf(asOfRequest.date);
+      onAsOfRequestHandled?.();
+    }
+  }, [asOfRequest, onAsOfRequestHandled]);
 
   // Entity Type and Status Filters
   const [selectedEntityTypes, setSelectedEntityTypes] = useState<Set<EntityType>>(
@@ -280,17 +274,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     targetId?: string;
     targetName?: string;
   } | null>(null);
-  const [connectionDrag, setConnectionDrag] = useState<{
-    sourceId: string;
-    sourceName: string;
-    sourceType: EntityType;
-    startX: number;
-    startY: number;
-    currentX: number;
-    currentY: number;
-    targetId?: string;
-    targetName?: string;
-  } | null>(null);
+  const [connectionDrag, setConnectionDrag] = useState<ConnectionDrag | null>(null);
 
   const sourceNodeInitialPosRef = useRef<{ x: number; y: number } | null>(null);
   const isInitialFitDoneRef = useRef<boolean>(false);
@@ -300,16 +284,14 @@ export const GraphView: React.FC<GraphViewProps> = ({
     onOpenEntity: (id: string) => void;
     onOpenRelationship: (id: string) => void;
     onOpenNote?: (id: string) => void;
-    focusedNodeId: string | null;
-    clearFocus: () => void;
+    expandGroup: (id: string) => void;
   }>({
     onSelectEntity,
     onSelectRelationship,
     onOpenEntity,
     onOpenRelationship,
     onOpenNote,
-    focusedNodeId,
-    clearFocus: () => {},
+    expandGroup: () => {},
   });
 
   useEffect(() => {
@@ -319,13 +301,13 @@ export const GraphView: React.FC<GraphViewProps> = ({
       onOpenEntity,
       onOpenRelationship,
       onOpenNote,
-      focusedNodeId,
-      clearFocus,
+      expandGroup,
     };
   });
 
   useEffect(() => {
     isInitialFitDoneRef.current = false;
+    setCollapsedGroupIds(new Set()); // group ids repeat between cases
   }, [projectData.project.id]);
 
   // Helper to find target node at mouse position with generous snap hitbox
@@ -567,68 +549,13 @@ export const GraphView: React.FC<GraphViewProps> = ({
     setTimeout(() => setToastMessage(null), 2500);
   };
 
-  const copyToClipboard = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    showToast(`Copied ${label} to clipboard`);
-    setContextMenu((prev) => ({ ...prev, visible: false }));
-  };
-
-  // Memoized entities/notes for context menu and hover card
-  const selectedNodeEntity = useMemo(() => {
-    if (contextMenu.targetType !== 'node' || !contextMenu.targetId || contextMenu.isNote) return null;
-    return projectData.entities.find((e) => e.id === contextMenu.targetId) || null;
-  }, [contextMenu.targetType, contextMenu.targetId, contextMenu.isNote, projectData.entities]);
-
-  const selectedNodeNote = useMemo(() => {
-    if (contextMenu.targetType !== 'node' || !contextMenu.targetId || !contextMenu.isNote) return null;
-    return (projectData.notes || []).find((n) => n.id === contextMenu.targetId) || null;
-  }, [contextMenu.targetType, contextMenu.targetId, contextMenu.isNote, projectData.notes]);
-
-  const selectedEdge = useMemo(() => {
-    if (contextMenu.targetType !== 'edge' || !contextMenu.targetId) return null;
-    return projectData.relationships.find((r) => r.id === contextMenu.targetId) || null;
-  }, [contextMenu.targetType, contextMenu.targetId, projectData.relationships]);
-
-  const edgeSourceEntity = useMemo(() => {
-    if (!selectedEdge) return null;
-    const s = selectedEdge.source_entity || (selectedEdge as any).source;
-    return projectData.entities.find((e) => e.id === s);
-  }, [selectedEdge, projectData.entities]);
-
-  const edgeTargetEntity = useMemo(() => {
-    if (!selectedEdge) return null;
-    const t = selectedEdge.target_entity || (selectedEdge as any).target;
-    return projectData.entities.find((e) => e.id === t);
-  }, [selectedEdge, projectData.entities]);
-
-  const hoveredEntity = useMemo(() => {
-    if (!hoveredNode || hoveredNode.isNote) return null;
-    return projectData.entities.find((e) => e.id === hoveredNode.id) || null;
-  }, [hoveredNode, projectData.entities]);
-
-  const hoveredNote = useMemo(() => {
-    if (!hoveredNode || !hoveredNode.isNote) return null;
-    return (projectData.notes || []).find((n) => n.id === hoveredNode.id) || null;
-  }, [hoveredNode, projectData.notes]);
-
-  const hoveredEntityRelations = useMemo(() => {
-    if (!hoveredEntity) return [];
-    return projectData.relationships.filter(
-      (r) =>
-        (r.source_entity || (r as any).source) === hoveredEntity.id ||
-        (r.target_entity || (r as any).target) === hoveredEntity.id
-    );
-  }, [hoveredEntity, projectData.relationships]);
-
-  const hoveredEntityNotesPreview = useMemo(() => {
-    if (!hoveredEntity || !hoveredEntity.markdownBody) return null;
-    const cleaned = hoveredEntity.markdownBody
-      .replace(/^---[\s\S]*?---\s*/, '')
-      .replace(/^[#*>\-\s]+/gm, '')
-      .trim();
-    if (!cleaned) return null;
-    return cleaned.slice(0, 110) + (cleaned.length > 110 ? '...' : '');
-  }, [hoveredEntity]);
+  const transforms = useTransformRunner({
+    cyRef,
+    projectData,
+    initialPositions,
+    onBatchAddEntitiesAndRelationships,
+    showToast,
+  });
 
   // Global escape and outside click handlers for custom context menu
   useEffect(() => {
@@ -643,6 +570,11 @@ export const GraphView: React.FC<GraphViewProps> = ({
       if (target && !target.closest('[data-context-menu]')) {
         setContextMenu((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       }
+      if (target && !target.closest('[data-graph-menu]')) {
+        setSelectionMenuOpen(false);
+        setFilterPanelOpen(false);
+        setGroupMenuOpen(false);
+      }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     window.addEventListener('pointerdown', handleGlobalClick);
@@ -653,203 +585,21 @@ export const GraphView: React.FC<GraphViewProps> = ({
   }, []);
 
   // Build Cytoscape Elements (Entities + Notes + Relationships)
-  const elements = useMemo(() => {
-    const relSrc = (r: Relationship) => r.source_entity || (r as any).source;
-    const relTgt = (r: Relationship) => r.target_entity || (r as any).target;
-    const entityById = new Map<string, Entity>();
-    const entityByName = new Map<string, Entity>();
-    projectData.entities.forEach((e) => {
-      entityById.set(e.id, e);
-      entityByName.set(e.name.toLowerCase(), e);
-    });
-
-    // Degree drives node size, label priority and layout mass.
-    const degreeMap = new Map<string, number>();
-    (projectData.relationships || []).forEach((r) => {
-      const s = relSrc(r);
-      const t = relTgt(r);
-      if (s) degreeMap.set(s, (degreeMap.get(s) || 0) + 1);
-      if (t) degreeMap.set(t, (degreeMap.get(t) || 0) + 1);
-    });
-    let maxDegree = 1;
-    degreeMap.forEach((d) => {
-      if (d > maxDegree) maxDegree = d;
-    });
-    const sizeFor = (deg: number) => (sizeByDegree ? nodeDiameter(deg, maxDegree) : 10);
-
-    // Detect leaves for Collection Nodes (if clusterLeaves is enabled)
-    const clusteredLeafIds = new Set<string>();
-    const collectionNodes: any[] = [];
-    const collectionEdges: any[] = [];
-
-    if (clusterLeaves) {
-      const parentToTypeLeaves = new Map<string, Map<EntityType, Entity[]>>();
-      (projectData.relationships || []).forEach((r) => {
-        const s = relSrc(r);
-        const t = relTgt(r);
-        if (!s || !t) return;
-        if ((degreeMap.get(t) || 0) === 1 && (degreeMap.get(s) || 0) > 1) {
-          const targetEntity = entityById.get(t);
-          if (targetEntity && selectedEntityTypes.has(targetEntity.type) && !hiddenNodeIds.has(targetEntity.id)) {
-            let typeMap = parentToTypeLeaves.get(s);
-            if (!typeMap) parentToTypeLeaves.set(s, (typeMap = new Map()));
-            const list = typeMap.get(targetEntity.type) || [];
-            list.push(targetEntity);
-            typeMap.set(targetEntity.type, list);
-          }
-        }
-      });
-
-      parentToTypeLeaves.forEach((typeMap, parentId) => {
-        typeMap.forEach((leafEntities, type) => {
-          if (leafEntities.length < 3) return;
-          const collectionId = `coll-${parentId}-${type}`;
-          leafEntities.forEach((l) => clusteredLeafIds.add(l.id));
-          const color = graphNodeColor(type);
-          const savedPos = initialPositions?.[collectionId];
-          collectionNodes.push({
-            group: 'nodes' as const,
-            data: {
-              id: collectionId,
-              label: `${leafEntities.length} × ${getEntityTypeLabel(type)}`,
-              type,
-              color,
-              icon: graphIconFor(type) || undefined,
-              nodeSize: 16,
-              degree: leafEntities.length,
-              isCollection: true,
-              collectionCount: leafEntities.length,
-              collectionLeaves: leafEntities.map((e) => e.name).join(', '),
-            },
-            position: savedPos ? { x: savedPos.x, y: savedPos.y } : undefined,
-          });
-          collectionEdges.push({
-            group: 'edges' as const,
-            data: {
-              id: `edge-${collectionId}`,
-              source: parentId,
-              target: collectionId,
-              label: `contains (${leafEntities.length})`,
-              status: 'confirmed',
-              verified: true,
-              color: palette.edge.confirmed,
-              lineStyle: 'dashed',
-              directed: false,
-            },
-          });
-        });
-      });
-    }
-
-    const entityNodes = projectData.entities
-      .filter((e) => selectedEntityTypes.has(e.type) && !hiddenNodeIds.has(e.id) && !clusteredLeafIds.has(e.id))
-      .map((entity) => {
-        const savedPos = initialPositions?.[entity.id];
-        const photo = entity.attributes?.photo || entity.attributes?.image || entity.attributes?.avatar;
-        const deg = degreeMap.get(entity.id) || 0;
-        return {
-          group: 'nodes' as const,
-          data: {
-            id: entity.id,
-            label: entity.name,
-            type: entity.type,
-            color: graphNodeColor(entity.type),
-            icon: graphIconFor(entity.type) || undefined,
-            nodeSize: sizeFor(deg),
-            degree: deg,
-            imageUrl: photo || undefined,
-            aliases: entity.aliases ? entity.aliases.join(', ') : '',
-            isNote: false,
-          },
-          position: savedPos ? { x: savedPos.x, y: savedPos.y } : undefined,
-        };
-      });
-
-    const noteNodes =
-      showNotesOnGraph && projectData.notes
-        ? projectData.notes
-            .filter((n) => !hiddenNodeIds.has(n.id))
-            .map((note) => {
-              const savedPos = initialPositions?.[note.id];
-              const noteDeg = degreeMap.get(note.id) || 0;
-              return {
-                group: 'nodes' as const,
-                data: {
-                  id: note.id,
-                  label: note.title,
-                  type: 'note',
-                  color: GRAPH_NODE_COLORS.note,
-                  nodeSize: Math.max(10, sizeFor(noteDeg) - 2),
-                  degree: noteDeg,
-                  isNote: true,
-                  aliases: '',
-                },
-                position: savedPos ? { x: savedPos.x, y: savedPos.y } : undefined,
-              };
-            })
-        : [];
-
-    const allNodes = [...entityNodes, ...collectionNodes, ...noteNodes];
-    const activeNodeIds = new Set(allNodes.map((n) => n.data.id));
-
-    const entityEdges = (projectData.relationships || [])
-      .filter((rel) => {
-        const s = relSrc(rel);
-        const t = relTgt(rel);
-        return activeNodeIds.has(s) && activeNodeIds.has(t) && (!rel.status || selectedStatuses.has(rel.status)) && (!asOfValid || activeAt(rel, asOf));
-      })
-      .map((rel) => {
-        const status: RelationshipStatus = rel.status || 'confirmed';
-        return {
-          group: 'edges' as const,
-          data: {
-            id: rel.id,
-            source: relSrc(rel),
-            target: relTgt(rel),
-            label: rel.type || '',
-            status,
-            verified: status === 'confirmed' || status === 'supported',
-            color: palette.edge[status] ?? palette.edge.confirmed,
-            lineStyle: GRAPH_EDGE_STYLE[status] ?? 'solid',
-            directed: rel.directed !== false,
-            confidence: rel.confidence,
-            evidenceCount: (rel.evidence || []).length,
-          },
-        };
-      });
-
-    // Note Wikilink Mentions Edges
-    const noteEdges: any[] = [];
-    if (showNotesOnGraph && projectData.notes) {
-      projectData.notes.forEach((note) => {
-        if (!activeNodeIds.has(note.id)) return;
-        const noteBody = note.markdownBody || (note as any).raw || '';
-        const matches = Array.from(noteBody.matchAll(/\[\[(.*?)\]\]/g));
-        matches.forEach((m: any, idx) => {
-          const key = m[1].trim();
-          const targetEntity = entityById.get(key) || entityByName.get(key.toLowerCase());
-          if (targetEntity && activeNodeIds.has(targetEntity.id)) {
-            noteEdges.push({
-              group: 'edges' as const,
-              data: {
-                id: `rel-note-${note.id}-${targetEntity.id}-${idx}`,
-                source: note.id,
-                target: targetEntity.id,
-                label: 'mentions',
-                status: 'confirmed',
-                verified: false,
-                color: palette.noteEdge,
-                lineStyle: 'dotted',
-                directed: false,
-              },
-            });
-          }
-        });
-      });
-    }
-
-    return [...allNodes, ...entityEdges, ...collectionEdges, ...noteEdges];
-  }, [
+  const baseElements = useMemo(
+    () =>
+      buildGraphElements(projectData, {
+        selectedEntityTypes,
+        selectedStatuses,
+        asOf,
+        asOfValid,
+        hiddenNodeIds,
+        showNotesOnGraph,
+        initialPositions,
+        sizeByDegree,
+        clusterLeaves,
+        palette,
+      }),
+    [
     projectData.entities,
     projectData.relationships,
     projectData.notes,
@@ -864,6 +614,20 @@ export const GraphView: React.FC<GraphViewProps> = ({
     clusterLeaves,
     palette,
   ]);
+
+  const groups = useMemo(() => groupEntities(projectData.entities, groupBy), [projectData.entities, groupBy]);
+  const expandedGroups = useMemo(() => groups.filter((g) => !collapsedGroupIds.has(g.id)), [groups, collapsedGroupIds]);
+  const elements = useMemo(
+    () => collapseGroups(baseElements, groups.filter((g) => collapsedGroupIds.has(g.id))),
+    [baseElements, groups, collapsedGroupIds],
+  );
+
+  const expandGroup = (id: string) =>
+    setCollapsedGroupIds((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
 
   const graphSearchRef = useRef<HTMLInputElement>(null);
   const hiddenFilterCount =
@@ -880,22 +644,43 @@ export const GraphView: React.FC<GraphViewProps> = ({
     return { nodes, edges };
   }, [elements]);
 
+  const usedStatuses = useMemo(
+    () => new Set<RelationshipStatus>(projectData.relationships.map((r) => r.status || 'confirmed')),
+    [projectData.relationships],
+  );
+  const focusIds = useMemo(() => (focus ? nodesWithin(elements, focus.id, focus.depth) : null), [elements, focus]);
+  const focusName = focus
+    ? (projectData.entities.find((e) => e.id === focus.id)?.name ?? projectData.notes?.find((n) => n.id === focus.id)?.title ?? groups.find((g) => g.id === focus.id)?.label ?? focus.id)
+    : '';
+
   // Workspace keyboard shortcuts (ignored while typing in a field)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (!rootRef.current || rootRef.current.offsetParent === null) return; // graph tab not visible
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.code === 'KeyZ') {
+        e.preventDefault();
+        if (e.shiftKey) history.redo();
+        else history.undo();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === '/') {
         e.preventDefault();
         graphSearchRef.current?.focus();
       } else if (e.key === 'f' || e.key === 'F') {
         cyRef.current?.fit(undefined, 30);
       } else if (e.key === 'l' || e.key === 'L') {
-        runLayout(layoutNameRef.current);
+        runUserLayout(layoutNameRef.current);
+      } else if (e.key === 's' || e.key === 'S') {
+        setLassoActive((on) => !on);
       } else if (e.key === 'n' || e.key === 'N') {
         callbacksRef.current && onCreateEntity();
+      } else if (e.key === 'i' || e.key === 'I') {
+        toggleFocusOnSelection();
+      } else if (e.key === 'Escape' && focus && !contextMenu.visible && !connectionDrag && !isConnectModeActive && !lassoActive) {
+        setFocus(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -920,6 +705,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     });
 
     cyRef.current = cy;
+    setCyInstance(cy);
 
     // Connection drag from node (Key C / Alt / Option / Connect Mode)
     cy.on('tapstart mousedown', 'node', (evt: EventObject) => {
@@ -983,13 +769,20 @@ export const GraphView: React.FC<GraphViewProps> = ({
       }
     });
 
-    // Hover handlers for nodes
+    // Hover handlers for nodes. Only the elements that were highlighted are reset:
+    // touching every element repaints the whole graph (half a second at 5,000 nodes).
+    let hoveredElements = cy.collection();
+    const clearHover = () => {
+      hoveredElements.removeClass('hovered hovered-connected hovered-neighbor');
+      hoveredElements = cy.collection();
+    };
     cy.on('mouseover', 'node', (evt: EventObject) => {
       const node = evt.target;
       const nodeId = node.id();
       const isNote = node.data('isNote');
 
-      cy.elements().removeClass('hovered hovered-connected hovered-neighbor');
+      clearHover();
+      hoveredElements = node.closedNeighborhood();
 
       cy.batch(() => {
         node.addClass('hovered');
@@ -1011,7 +804,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     });
 
     cy.on('mouseout', 'node', () => {
-      cy.elements().removeClass('hovered hovered-connected hovered-neighbor');
+      clearHover();
       setHoveredNode(null);
       scheduleLabelUpdate();
     });
@@ -1031,7 +824,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       edge.addClass('hovered-connected');
       const container = containerRef.current;
       const oe = evt.originalEvent as MouseEvent | undefined;
-      if (container && oe && !String(edge.id()).startsWith('edge-coll') && !String(edge.id()).startsWith('rel-note-')) {
+      if (container && oe && !isSyntheticEdge(edge.id())) {
         setHoveredEdge({ id: edge.id(), x: oe.clientX, y: oe.clientY });
       }
     });
@@ -1051,7 +844,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     // Selection handlers
     cy.on('tap', 'node', (evt: EventObject) => {
       const node = evt.target;
-      if (!node.data('isNote')) {
+      if (!node.data('isNote') && !node.data('isCollection')) {
         callbacksRef.current.onSelectEntity(node.id());
       }
       setContextMenu((prev) => ({ ...prev, visible: false }));
@@ -1059,16 +852,13 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
     cy.on('tap', 'edge', (evt: EventObject) => {
       const edge = evt.target;
-      callbacksRef.current.onSelectRelationship(edge.id());
+      if (!isSyntheticEdge(edge.id())) callbacksRef.current.onSelectRelationship(edge.id());
       setContextMenu((prev) => ({ ...prev, visible: false }));
     });
 
     cy.on('tap', (evt: EventObject) => {
       if (evt.target === cy) {
         setContextMenu((prev) => ({ ...prev, visible: false }));
-        if (callbacksRef.current.focusedNodeId) {
-          callbacksRef.current.clearFocus();
-        }
       }
     });
 
@@ -1077,20 +867,23 @@ export const GraphView: React.FC<GraphViewProps> = ({
       const node = evt.target;
       if (node.data('isNote')) {
         callbacksRef.current.onOpenNote?.(node.id());
-      } else {
+      } else if (node.data('isGroup')) {
+        callbacksRef.current.expandGroup(node.id());
+      } else if (!node.data('isCollection')) {
         callbacksRef.current.onOpenEntity(node.id());
       }
     });
 
     cy.on('dbltap', 'edge', (evt: EventObject) => {
       const edge = evt.target;
-      callbacksRef.current.onOpenRelationship(edge.id());
+      if (!isSyntheticEdge(edge.id())) callbacksRef.current.onOpenRelationship(edge.id());
     });
 
     // Custom Context menu handlers
     cy.on('cxttap', 'node', (evt: EventObject) => {
       evt.originalEvent?.preventDefault();
       const node = evt.target;
+      if (node.data('isCollection') && !node.data('isGroup')) return; // nothing to offer
       const originalEvt = evt.originalEvent as MouseEvent | undefined;
       const pos = evt.renderedPosition;
       let x = pos.x;
@@ -1111,6 +904,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
         targetType: 'node',
         targetId: node.id(),
         isNote: node.data('isNote'),
+        group: node.data('isGroup') ? { label: node.data('label') } : undefined,
       });
       setHoveredNode(null);
     });
@@ -1118,6 +912,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     cy.on('cxttap', 'edge', (evt: EventObject) => {
       evt.originalEvent?.preventDefault();
       const edge = evt.target;
+      if (isSyntheticEdge(edge.id())) return;
       const originalEvt = evt.originalEvent as MouseEvent | undefined;
       const pos = evt.renderedPosition;
       let x = pos.x;
@@ -1181,6 +976,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
         cy.destroy();
       } catch (e) {}
       cyRef.current = null;
+      setCyInstance(null);
     };
   }, []);
 
@@ -1194,12 +990,15 @@ export const GraphView: React.FC<GraphViewProps> = ({
         if (!cy || cy.destroyed() || cy.nodes().length === 0) return undefined;
         const before = (cy.style() as any).json();
         const labelled = cy.nodes().filter((n) => !n.hasClass('label-on'));
+        const outOfFocus = cy.$('.out-of-focus'); // reports always show the whole graph
         try {
+          outOfFocus.removeClass('out-of-focus');
           cy.style().fromJson(buildGraphStyle(GRAPH_PALETTES.light)).update();
           if (cy.nodes().length <= 150) labelled.addClass('label-on');
           return cy.png({ full: true, scale: 2, bg: '#ffffff', maxWidth: 2400, maxHeight: 2400 });
         } finally {
           labelled.removeClass('label-on');
+          outOfFocus.addClass('out-of-focus');
           cy.style().fromJson(before).update();
         }
       }),
@@ -1217,6 +1016,12 @@ export const GraphView: React.FC<GraphViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolvedTheme]);
 
+  // Where filtered-out nodes were, so that showing them again does not move them.
+  const lastPositionsRef = useRef<{ projectId: string; byId: Map<string, { x: number; y: number }> }>({
+    projectId: projectData.project.id,
+    byId: new Map(),
+  });
+
   // Sync elements into Cytoscape incrementally (diff instead of teardown so
   // existing node positions, selection and viewport survive data changes).
   useEffect(() => {
@@ -1226,10 +1031,40 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const nextIds = new Set<string>();
     elements.forEach((el) => nextIds.add(el.data.id));
     const added: any[] = [];
+    // Ids repeat between cases, so positions are only remembered within one.
+    const sameCase = lastPositionsRef.current.projectId === projectData.project.id;
+    if (!sameCase) lastPositionsRef.current = { projectId: projectData.project.id, byId: new Map() };
+    const lastPositions = lastPositionsRef.current.byId;
+
+    // A collapsed group appears in the middle of its members...
+    const groupStart = new Map<string, Point>();
+    elements.forEach((el) => {
+      if (!el.data.isGroup || cy.getElementById(el.data.id).nonempty()) return;
+      const members = (el.data.memberIds as string[]).map((id) => cy.getElementById(id)).filter((n) => n.nonempty());
+      if (members.length === 0) return;
+      groupStart.set(el.data.id, {
+        x: members.reduce((sum, n) => sum + n.position().x, 0) / members.length,
+        y: members.reduce((sum, n) => sum + n.position().y, 0) / members.length,
+      });
+    });
 
     cy.batch(() => {
       cy.elements().forEach((ele) => {
-        if (!nextIds.has(ele.id())) ele.remove();
+        if (nextIds.has(ele.id())) return;
+        if (sameCase && ele.isNode()) {
+          const start = ele.scratch('_groupStart') as Point | undefined;
+          if (start) {
+            // ...and its members come back around wherever it was moved to.
+            const now = ele.position();
+            (ele.data('memberIds') as string[]).forEach((id) => {
+              const p = lastPositions.get(id);
+              if (p) lastPositions.set(id, { x: p.x + now.x - start.x, y: p.y + now.y - start.y });
+            });
+          } else {
+            lastPositions.set(ele.id(), { ...ele.position() });
+          }
+        }
+        ele.remove();
       });
       elements.forEach((el) => {
         const existing = cy.getElementById(el.data.id);
@@ -1244,7 +1079,9 @@ export const GraphView: React.FC<GraphViewProps> = ({
             existing.data(el.data);
           }
         } else {
-          added.push(el);
+          const start = groupStart.get(el.data.id);
+          const last = start ?? (el.group === 'nodes' ? lastPositions.get(el.data.id) : undefined);
+          added.push(last ? { ...el, position: { ...last }, ...(start && { scratch: { _groupStart: start } }) } : el);
         }
       });
       if (added.length) {
@@ -1302,11 +1139,17 @@ export const GraphView: React.FC<GraphViewProps> = ({
     });
 
     const candidates: LabelCandidate[] = [];
+    const large = cy.nodes().length > LARGE_GRAPH;
+    const onScreen = new Set<string>();
     cy.nodes().forEach((n) => {
-      if (n.hasClass('faded') || n.hasClass('dimmed')) return;
+      if (n.hasClass('faded') || n.hasClass('dimmed') || n.hasClass('out-of-focus')) return;
       const label = n.data('label');
       if (!label) return;
       const rp = n.renderedPosition();
+      if (large) {
+        if (rp.x < -100 || rp.x > w + 100 || rp.y < -40 || rp.y > h + 40) return;
+        onScreen.add(n.id());
+      }
       const deg = n.data('degree') || 0;
       // Selection neighbourhood / search hits go first, but still respect collisions.
       const boosted = forcedIds.has(n.id());
@@ -1359,7 +1202,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       const selEdges = selected.connectedEdges();
       cy.edges().forEach((e) => {
         const isSel = selEdges.contains(e);
-        const emph = isSel || (zoom >= 1.6 && !e.hasClass('dimmed'));
+        const emph = isSel || (zoom >= 1.6 && !e.hasClass('dimmed') && (!large || onScreen.has(e.source().id()) || onScreen.has(e.target().id())));
         if (emph !== e.hasClass('emph')) e.toggleClass('emph', emph);
         const lbl = (isSel && selected.length === 1 && zoom >= 0.6) || (showEdgeLabelsZoomed && !e.hasClass('dimmed') && !e.hasClass('faded') && visible.has(e.source().id()) && visible.has(e.target().id()));
         if (lbl !== e.hasClass('edge-label-on')) e.toggleClass('edge-label-on', lbl);
@@ -1419,26 +1262,61 @@ export const GraphView: React.FC<GraphViewProps> = ({
     if (!cy || cy.destroyed()) return;
 
     cy.batch(() => {
-      cy.elements().unselect();
-      cy.elements().removeClass('dimmed');
+      cy.$(':selected').unselect();
+      cy.$('.dimmed').removeClass('dimmed');
+      // Dimming repaints every element; on a large graph the highlighted links have to do.
+      const dim = cy.nodes().length <= LARGE_GRAPH;
       if (selectedEntityId) {
         const node = cy.getElementById(selectedEntityId);
         if (node.nonempty()) {
           node.select();
-          const hood = node.closedNeighborhood();
-          cy.elements().difference(hood).addClass('dimmed');
+          // The focused node's surroundings are already singled out; dimming would hide steps 2 and 3.
+          if (dim && focus?.id !== selectedEntityId) {
+            const hood = node.closedNeighborhood();
+            cy.elements().difference(hood).addClass('dimmed');
+          }
         }
       } else if (selectedRelationshipId) {
         const edge = cy.getElementById(selectedRelationshipId);
         if (edge.nonempty()) {
           edge.select();
-          const hood = edge.union(edge.connectedNodes());
-          cy.elements().difference(hood).addClass('dimmed');
+          if (dim) {
+            const hood = edge.union(edge.connectedNodes());
+            cy.elements().difference(hood).addClass('dimmed');
+          }
         }
       }
     });
     scheduleLabelUpdate();
-  }, [selectedEntityId, selectedRelationshipId, elements]);
+  }, [selectedEntityId, selectedRelationshipId, elements, focus?.id]);
+
+  // Focus mode: hide everything outside the chosen surroundings. Positions are kept.
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy || cy.destroyed()) return;
+    if (focusIds?.size === 0) {
+      setFocus(null); // the node was deleted, filtered out or collapsed
+      return;
+    }
+    cy.batch(() => {
+      cy.nodes().forEach((n) => {
+        n.toggleClass('out-of-focus', !!focusIds && !focusIds.has(n.id()));
+      });
+      cy.edges().forEach((e) => {
+        e.toggleClass('out-of-focus', !!focusIds && !(focusIds.has(e.source().id()) && focusIds.has(e.target().id())));
+      });
+    });
+    scheduleLabelUpdate();
+  }, [focusIds]);
+
+  // Entering, widening or leaving focus moves the view; data changes while focused do not.
+  const hadFocusRef = useRef(false);
+  useEffect(() => {
+    const cy = cyRef.current;
+    if (!cy || cy.destroyed() || (!focus && !hadFocusRef.current)) return;
+    hadFocusRef.current = !!focus;
+    cy.fit(undefined, focus ? 60 : 30);
+  }, [focus]);
 
   const layoutNameRef = useRef<string>(layoutName);
   useEffect(() => {
@@ -1462,6 +1340,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const animate = nodeCount <= 400;
 
     if (name === 'force' || name === 'cose') {
+      const islands = !opts.pinIds && expandedGroups.length > 0;
       const pin = new Set(opts.pinIds || []);
       const lnodes: LayoutNode[] = cy.nodes().map((n) => {
         const p = n.position();
@@ -1486,9 +1365,11 @@ export const GraphView: React.FC<GraphViewProps> = ({
         target: e.target().id(),
         weight: e.data('verified') === false ? 0.6 : 1,
       }));
-      const positions = computeForceLayout(lnodes, ledges, {
-        iterations: pin.size > 0 ? Math.min(150, defaultIterations(nodeCount)) : undefined,
-      });
+      const positions = islands
+        ? computeIslandLayout(lnodes, ledges, expandedGroups)
+        : computeForceLayout(lnodes, ledges, {
+            iterations: pin.size > 0 ? Math.min(150, defaultIterations(nodeCount)) : undefined,
+          });
       const layout = cy.layout({
         name: 'preset',
         positions: (node: any) => positions[node.id()],
@@ -1536,134 +1417,72 @@ export const GraphView: React.FC<GraphViewProps> = ({
     }
   };
 
-  // Execute Maltego OSINT Transform
-  const handleExecuteTransform = async (
-    targetEntity: Entity,
-    transform: TransformDefinition
-  ) => {
+  const stopLayout = () => {
+    const running = activeLayoutRef.current;
+    if (!running) return false;
+    activeLayoutRef.current = null;
+    running.stop();
+    return true;
+  };
+  const arrangedForRef = useRef<GroupBy>('none');
+  const history = useLayoutHistory(cyInstance, {
+    caseId: projectData.project.id,
+    stopLayout,
+    groupBy,
+    onRestoreGroupBy: (by) => {
+      arrangedForRef.current = by; // the positions come back too: no new layout
+      setGroupBy(by);
+      setCollapsedGroupIds(new Set());
+    },
+  });
+
+  /** A layout the user asked for: can be undone, unlike the placing of new nodes. */
+  const runUserLayout = (name: string) => {
+    history.record();
+    runLayout(name);
+  };
+
+  // Choosing a grouping arranges the groups side by side.
+  useEffect(() => {
+    const before = arrangedForRef.current;
+    if (before === groupBy) return;
+    arrangedForRef.current = groupBy;
+    if (groupBy === 'none') return;
+    if (groups.length === 0) {
+      showToast(groupBy === 'tag' ? 'No tag is shared by two or more entities' : 'No type has two or more entities');
+      return;
+    }
+    setLayoutName('force');
+    history.record(before);
+    runLayout('force');
+  }, [groupBy, groups]);
+
+  const handleLasso = (outline: Point[], add: boolean) => {
     const cy = cyRef.current;
-    setIsRunningTransform(true);
-    setActiveRunningTransform({
-      name: transform.name,
-      entityName: targetEntity.name,
-      entityId: targetEntity.id,
+    setLassoActive(false);
+    if (!cy || cy.destroyed()) return;
+    const inside = cy.nodes().filter((n) => !n.hasClass('out-of-focus') && pointInPolygon(n.renderedPosition(), outline));
+    cy.batch(() => {
+      if (!add) cy.$(':selected').unselect();
+      cy.$('.dimmed').removeClass('dimmed');
+      inside.select();
     });
+    const total = cy.$('node:selected').length;
+    showToast(total ? `${total} selected: drag to move them together` : 'No nodes inside the outline');
+  };
 
-    const startTime = Date.now();
-    const logId = `log-${Date.now().toString(36)}`;
-
-    // Add running log
-    const initialEntry: TransformLogEntry = {
-      id: logId,
-      timestamp: new Date().toLocaleTimeString(),
-      transformId: transform.id,
-      transformName: transform.name,
-      entityName: targetEntity.name,
-      entityType: targetEntity.type,
-      status: 'running',
-      message: `Executing "${transform.name}"...`,
-    };
-
-    setTransformLogs((prev) => [initialEntry, ...prev]);
-
-    // Add glowing radar indicator to node
-    if (cy && !cy.destroyed()) {
-      cy.getElementById(targetEntity.id).addClass('transform-running');
+  const hideSelected = () => {
+    const ids: string[] = [];
+    cyRef.current?.$('node:selected').forEach((n) => {
+      if (n.data('isGroup')) ids.push(...n.data('memberIds'));
+      else if (!n.data('isCollection')) ids.push(n.id());
+    });
+    if (ids.length === 0) {
+      showToast('Select nodes first');
+      return;
     }
-
-    try {
-      const result = await transform.run(targetEntity, {
-        allEntities: projectData.entities,
-        log: (msg) => {
-          setTransformLogs((prev) =>
-            prev.map((l) => (l.id === logId ? { ...l, message: msg } : l))
-          );
-        },
-      });
-
-      const durationMs = Date.now() - startTime;
-
-      // Calculate radial coordinates around parent node
-      const parentPos = initialPositions?.[targetEntity.id] ||
-        (cy ? cy.getElementById(targetEntity.id).position() : { x: 300, y: 300 });
-
-      const newPositions: Record<string, { x: number; y: number }> = {};
-      const newEntitiesWithPos = result.newEntities.map((ent, idx) => {
-        const total = result.newEntities.length || 1;
-        const angle = (idx / total) * 2 * Math.PI + 0.2;
-        const radius = 130 + (idx % 2) * 45;
-        const pos = {
-          x: Math.round(parentPos.x + Math.cos(angle) * radius),
-          y: Math.round(parentPos.y + Math.sin(angle) * radius),
-        };
-        const entId = `ent-${Date.now().toString(36)}-${idx}`;
-        newPositions[entId] = pos;
-        return {
-          ...ent,
-          id: entId,
-          position: pos,
-        };
-      });
-
-      const newRels = result.newRelationships.map((r) => ({
-        source_entity: targetEntity.id,
-        target_entity: r.targetEntityName,
-        type: r.type,
-        status: r.status || 'confirmed',
-        confidence: r.confidence ?? 1.0,
-        evidence: r.evidence || [`Discovered via ${transform.name}`],
-      }));
-
-      if (onBatchAddEntitiesAndRelationships) {
-        await onBatchAddEntitiesAndRelationships(newEntitiesWithPos, newRels, newPositions);
-      }
-
-      const logMsg =
-        result.logs.length > 0
-          ? result.logs.join(' • ')
-          : `Discovered ${result.newEntities.length} entities and ${result.newRelationships.length} relationships`;
-
-      setTransformLogs((prev) =>
-        prev.map((l) =>
-          l.id === logId
-            ? {
-                ...l,
-                status: 'success',
-                message: logMsg,
-                entitiesAdded: result.newEntities.length,
-                relationshipsAdded: result.newRelationships.length,
-                durationMs,
-              }
-            : l
-        )
-      );
-
-      showToast(`Transform complete: +${result.newEntities.length} entities discovered`);
-    } catch (err: any) {
-      const durationMs = Date.now() - startTime;
-      const errorMsg = err.message || String(err);
-
-      setTransformLogs((prev) =>
-        prev.map((l) =>
-          l.id === logId
-            ? {
-                ...l,
-                status: 'error',
-                message: `Failed: ${errorMsg}`,
-                durationMs,
-              }
-            : l
-        )
-      );
-
-      showToast(`Transform error: ${errorMsg}`);
-    } finally {
-      setIsRunningTransform(false);
-      setActiveRunningTransform(null);
-      if (cy && !cy.destroyed()) {
-        cy.getElementById(targetEntity.id).removeClass('transform-running');
-      }
-    }
+    setHiddenNodeIds((prev) => new Set([...prev, ...ids]));
+    showToast(`Hidden ${ids.length}: right-click the canvas to bring them back`);
   };
 
   // Maltego Selection Helpers
@@ -1690,7 +1509,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const cy = cyRef.current;
     if (!cy || cy.destroyed()) return;
     cy.elements().unselect();
-    const matched = cy.nodes(`[type = "${entityType}"]`);
+    const matched = cy.nodes(`[type = "${entityType}"]`).not('.out-of-focus');
     matched.select();
     showToast(`Selected ${matched.length} ${entityType} node(s)`);
   };
@@ -1698,7 +1517,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const invertSelection = () => {
     const cy = cyRef.current;
     if (!cy || cy.destroyed()) return;
-    const unselectedNodes = cy.nodes(':unselected');
+    const unselectedNodes = cy.nodes(':unselected').not('.out-of-focus');
     cy.nodes(':selected').unselect();
     unselectedNodes.select();
     showToast(`Inverted selection: ${unselectedNodes.length} nodes selected`);
@@ -1744,7 +1563,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
         screenX: e.clientX,
         screenY: e.clientY,
       });
-      setDroppedEntityName('');
     }
   };
 
@@ -1764,56 +1582,42 @@ export const GraphView: React.FC<GraphViewProps> = ({
       screenX: width / 2,
       screenY: height / 2,
     });
-    setDroppedEntityName('');
   };
 
-  // Focus and Highlight Node + Direct Neighbors
-  const focusNodeNeighborhood = (nodeId: string) => {
-    const cy = cyRef.current;
-    if (!cy) return;
+  const focusOn = (id: string) => setFocus((prev) => ({ id, depth: prev?.depth ?? 1 }));
 
-    const targetNode = cy.getElementById(nodeId);
-    if (targetNode.empty()) return;
-
-    setFocusedNodeId(nodeId);
-    const neighborhood = targetNode.neighborhood().add(targetNode);
-
-    cy.elements().removeClass('highlighted faded');
-    cy.elements().difference(neighborhood).addClass('faded');
-    neighborhood.addClass('highlighted');
-
-    cy.animate({
-      fit: {
-        eles: neighborhood,
-        padding: 60,
-      },
-      duration: 350,
-    });
-  };
-
-  const clearFocus = () => {
-    const cy = cyRef.current;
-    if (!cy) return;
-    setFocusedNodeId(null);
-    cy.elements().removeClass('highlighted faded');
+  const toggleFocusOnSelection = () => {
+    if (focus) {
+      setFocus(null);
+      return;
+    }
+    const selected = cyRef.current?.$('node:selected');
+    if (selected && selected.nonempty()) focusOn(selected[0].id());
+    else showToast('Select an entity to focus on');
   };
 
   // Search in Graph
   const handleGraphSearch = (query: string) => {
     setSearchQuery(query);
     const cy = cyRef.current;
-    if (!cy || !query.trim()) return;
+    if (!cy) return;
+    if (!query.trim()) {
+      cy.$('.highlighted, .faded').removeClass('highlighted faded');
+      scheduleLabelUpdate();
+      return;
+    }
 
     const lower = query.toLowerCase();
     const matched = cy.nodes().filter((node) => {
+      if (node.hasClass('out-of-focus')) return false;
       const label = node.data('label') || '';
       const aliases = node.data('aliases') || '';
       return label.toLowerCase().includes(lower) || aliases.toLowerCase().includes(lower);
     });
 
     if (matched.nonempty()) {
-      cy.elements().removeClass('highlighted faded');
-      cy.elements().difference(matched).addClass('faded');
+      cy.$('.highlighted, .faded').removeClass('highlighted faded');
+      if (cy.nodes().length <= LARGE_GRAPH) cy.elements().difference(matched).addClass('faded');
       matched.addClass('highlighted');
       cy.animate({
         fit: {
@@ -1834,6 +1638,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
       ...(initialPositions || {}),
     };
     cy.nodes().forEach((node) => {
+      if (node.data('isGroup')) return;
       const pos = node.position();
       positions[node.id()] = { x: Math.round(pos.x), y: Math.round(pos.y) };
     });
@@ -1881,7 +1686,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 handleGraphSearch('');
-                clearFocus();
                 (e.target as HTMLInputElement).blur();
               }
             }}
@@ -1892,52 +1696,28 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
         <ToolSep />
 
-        {isCompact ? (
-          <Select
-            value={layoutName}
-            onChange={(e) => {
-              setLayoutName(e.target.value);
-              runLayout(e.target.value);
-            }}
-            className="t-input !w-auto !pr-1 cursor-pointer"
-            title="Layout"
-          >
-            <option value="force">Force</option>
-            <option value="breadthfirst">Tree</option>
-            <option value="concentric">Radial</option>
-            <option value="grid">Grid</option>
-          </Select>
-        ) : (
-        <div className="flex items-stretch h-[24px] border border-[var(--t-border)] rounded-[3px] overflow-hidden" role="radiogroup" aria-label="Layout">
-          {[
-            { id: 'force', label: 'Force', title: 'Force-directed (ForceAtlas2)' },
-            { id: 'breadthfirst', label: 'Tree', title: 'Hierarchical' },
-            { id: 'concentric', label: 'Radial', title: 'Concentric by degree' },
-            { id: 'grid', label: 'Grid', title: 'Grid' },
-          ].map((l) => (
-            <button
-              key={l.id}
-              type="button"
-              role="radio"
-              aria-checked={layoutName === l.id}
-              onClick={() => {
-                setLayoutName(l.id);
-                runLayout(l.id);
-              }}
-              className={`px-2 text-[11.5px] border-l border-[var(--t-border)] first:border-l-0 ${
-                layoutName === l.id ? 'bg-[var(--t-active)] text-zinc-100' : 'text-zinc-500 hover:text-zinc-200 hover:bg-[var(--t-hover)]'
-              }`}
-              title={l.title}
-            >
-              {l.label}
-            </button>
-          ))}
-        </div>
-        )}
+        <GraphLayoutSwitch
+          value={layoutName}
+          compact={isCompact}
+          onChange={(name) => {
+            setLayoutName(name);
+            runUserLayout(name);
+          }}
+        />
         <div className="w-px h-4 bg-[var(--t-border)] mx-1 shrink-0" aria-hidden />
-        <button type="button" onClick={() => runLayout(layoutName)} className="t-icon-btn" title="Re-run layout  (L)">
+        <button type="button" onClick={() => runUserLayout(layoutName)} className="t-icon-btn" title="Re-run layout  (L)">
           <RotateCcw />
         </button>
+        {!isNarrow && (
+          <>
+            <button type="button" onClick={history.undo} disabled={!history.canUndo} className="t-icon-btn disabled:opacity-35 disabled:pointer-events-none" title="Undo move or layout  (⌘Z / Ctrl+Z)" aria-label="Undo move or layout">
+              <Undo2 />
+            </button>
+            <button type="button" onClick={history.redo} disabled={!history.canRedo} className="t-icon-btn disabled:opacity-35 disabled:pointer-events-none" title="Redo  (⇧⌘Z / Ctrl+Shift+Z)" aria-label="Redo move or layout">
+              <Redo2 />
+            </button>
+          </>
+        )}
         <button type="button" onClick={() => cyRef.current?.fit(undefined, 30)} className="t-icon-btn" title="Fit to view  (F)">
           <Maximize2 />
         </button>
@@ -1956,11 +1736,6 @@ export const GraphView: React.FC<GraphViewProps> = ({
           <Activity />
         </button>
         )}
-        {!isNarrow && (
-        <button type="button" onClick={() => setClusterLeaves(!clusterLeaves)} className="t-icon-btn" data-active={clusterLeaves} title="Collapse leaf entities into collections">
-          <Boxes />
-        </button>
-        )}
         <div className="w-px h-4 bg-[var(--t-border)] mx-1 shrink-0" aria-hidden />
         <button
           type="button"
@@ -1971,10 +1746,36 @@ export const GraphView: React.FC<GraphViewProps> = ({
         >
           <GitFork />
         </button>
+        <button type="button" onClick={toggleFocusOnSelection} className="t-icon-btn" data-active={!!focus} title="Focus mode: only the selected entity and its surroundings  (I)">
+          <Crosshair />
+        </button>
 
         <ToolSep />
 
-        <div className="relative">
+        <GraphGroupMenu
+          open={groupMenuOpen}
+          onToggleOpen={() => setGroupMenuOpen((o) => !o)}
+          showLabel={!isMedium}
+          groupBy={groupBy}
+          onGroupBy={(by) => {
+            setGroupBy(by);
+            setCollapsedGroupIds(new Set());
+          }}
+          groupCount={groups.length}
+          collapsedCount={groups.length - expandedGroups.length}
+          onCollapseAll={() => {
+            setCollapsedGroupIds(new Set(groups.map((g) => g.id)));
+            setTimeout(() => cyRef.current?.fit(undefined, 60));
+          }}
+          onExpandAll={() => {
+            setCollapsedGroupIds(new Set());
+            setTimeout(() => cyRef.current?.fit(undefined, 30));
+          }}
+          clusterLeaves={clusterLeaves}
+          onToggleClusterLeaves={() => setClusterLeaves(!clusterLeaves)}
+        />
+
+        <div className="relative" data-graph-menu>
           <button
             type="button"
             onClick={() => setSelectionMenuOpen(!selectionMenuOpen)}
@@ -1988,6 +1789,11 @@ export const GraphView: React.FC<GraphViewProps> = ({
           </button>
           {selectionMenuOpen && (
             <div className="t-menu absolute top-full mt-1 left-0 z-40 w-52">
+              <button type="button" className="t-menu-item" onClick={() => { setLassoActive(true); setSelectionMenuOpen(false); }}>
+                <Lasso />
+                <span className="flex-1">Lasso</span>
+                <span className="t-kbd !border-0 opacity-70">S</span>
+              </button>
               <button
                 type="button"
                 className="t-menu-item"
@@ -2013,6 +1819,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
                 <CircleDot />
                 <span className="flex-1">Shortest path between 2</span>
               </button>
+              <button type="button" className="t-menu-item" onClick={() => { hideSelected(); setSelectionMenuOpen(false); }}>
+                <EyeOff />
+                <span className="flex-1">Hide selected</span>
+              </button>
               <div className="t-menu-sep" />
               <button
                 type="button"
@@ -2030,7 +1840,7 @@ export const GraphView: React.FC<GraphViewProps> = ({
           )}
         </div>
 
-        <div className="relative">
+        <div className="relative" data-graph-menu>
           <button
             type="button"
             onClick={() => setFilterPanelOpen(!filterPanelOpen)}
@@ -2045,69 +1855,17 @@ export const GraphView: React.FC<GraphViewProps> = ({
             <ChevronDown className="w-3 h-3 text-zinc-500" />
           </button>
           {filterPanelOpen && (
-            <div className="t-menu absolute top-full mt-1 left-0 z-40 w-60 !py-0 text-[12px]">
-              <div className="h-[26px] flex items-center justify-between px-2.5 border-b border-[var(--t-border)]">
-                <span className="t-label">Entity types</span>
-                <button
-                  type="button"
-                  className="text-[11px] text-zinc-500 hover:text-zinc-200"
-                  onClick={() => setSelectedEntityTypes(new Set(ENTITY_TYPES.map((t) => t.type)))}
-                >
-                  All
-                </button>
-              </div>
-              <div className="py-1 max-h-64 overflow-y-auto">
-                {ENTITY_TYPES.map((t) => {
-                  const checked = selectedEntityTypes.has(t.type);
-                  const n = typeCounts.get(t.type) || 0;
-                  return (
-                    <label key={t.type} className="flex items-center gap-2 px-2.5 h-[22px] hover:bg-[var(--t-hover)] cursor-pointer">
-                      <input type="checkbox" checked={checked} onChange={() => toggleEntityType(t.type)} className="accent-[var(--t-accent)] w-3 h-3" />
-                      <span className="t-swatch" style={{ background: t.color, opacity: checked ? 1 : 0.35 }} />
-                      <span className={`flex-1 ${checked ? 'text-zinc-200' : 'text-zinc-600'}`}>{t.label}</span>
-                      <span className="font-mono text-[10px] text-zinc-600 tabular-nums">{n}</span>
-                    </label>
-                  );
-                })}
-              </div>
-              <div className="h-[26px] flex items-center px-2.5 border-y border-[var(--t-border)]">
-                <span className="t-label">Verification</span>
-              </div>
-              <div className="py-1">
-                {RELATIONSHIP_STATUSES.map((s) => {
-                  const checked = selectedStatuses.has(s.status);
-                  return (
-                    <label key={s.status} className="flex items-center gap-2 px-2.5 h-[22px] hover:bg-[var(--t-hover)] cursor-pointer">
-                      <input type="checkbox" checked={checked} onChange={() => toggleStatus(s.status)} className="accent-[var(--t-accent)] w-3 h-3" />
-                      <StatusGlyph status={s.status} width={14} />
-                      <span className={`flex-1 ${checked ? 'text-zinc-200' : 'text-zinc-600'}`}>{s.label}</span>
-                    </label>
-                  );
-                })}
-              </div>
-              <div className="h-[26px] flex items-center px-2.5 border-y border-[var(--t-border)]">
-                <span className="t-label">As of date</span>
-              </div>
-              <div className="px-2.5 py-2">
-                <div className="flex items-center gap-1.5">
-                  <input
-                    className={`t-input flex-1 ${asOf && !asOfValid ? '!border-rose-500/60' : ''}`}
-                    placeholder="2021 · 2021-06 · 2021-06-15"
-                    value={asOf}
-                    onChange={(e) => setAsOf(e.target.value)}
-                    aria-label="Show the graph as of this date"
-                  />
-                  {asOf && (
-                    <button type="button" className="text-[11px] text-zinc-500 hover:text-zinc-200" onClick={() => setAsOf('')}>
-                      Clear
-                    </button>
-                  )}
-                </div>
-                <div className="text-[10.5px] text-zinc-600 mt-1 leading-snug">
-                  {asOf && !asOfValid ? 'Use YYYY, YYYY-MM or YYYY-MM-DD.' : 'Hides links that were not in effect then. Links without dates are always shown.'}
-                </div>
-              </div>
-            </div>
+            <GraphFilterPanel
+              selectedEntityTypes={selectedEntityTypes}
+              typeCounts={typeCounts}
+              onToggleType={toggleEntityType}
+              onShowAllTypes={() => setSelectedEntityTypes(new Set(ENTITY_TYPES.map((t) => t.type)))}
+              selectedStatuses={selectedStatuses}
+              onToggleStatus={toggleStatus}
+              asOf={asOf}
+              asOfValid={asOfValid}
+              onAsOfChange={setAsOf}
+            />
           )}
         </div>
 
@@ -2127,6 +1885,16 @@ export const GraphView: React.FC<GraphViewProps> = ({
           <span className="font-mono text-[10.5px] text-zinc-600 tabular-nums px-2 whitespace-nowrap" title="Visible nodes / edges">
             {visibleCounts.nodes} n · {visibleCounts.edges} e
           </span>
+        )}
+        {!isNarrow && (
+          <>
+            <button type="button" onClick={toggleLegend} className="t-icon-btn" data-active={legendOpen} aria-pressed={legendOpen} title="Legend">
+              <ListTree />
+            </button>
+            <button type="button" onClick={toggleMinimap} className="t-icon-btn" data-active={minimapOpen} aria-pressed={minimapOpen} title="Minimap">
+              <MapIcon />
+            </button>
+          </>
         )}
         {onSavePositions && (
           <button
@@ -2152,6 +1920,34 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
       {/* Canvas area (palette docks inside it) */}
       <div className="relative flex-1 min-h-0">
+        {/* On the canvas: in the toolbar a narrow window would cut off the button that clears it. */}
+        {asOfValid && (
+          <span
+            className="absolute top-2 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-1 h-[22px] pl-2 pr-1 rounded-full border border-[var(--t-accent)] bg-[var(--t-active)] text-[11px] text-zinc-100 font-mono whitespace-nowrap shrink-0"
+            title="Showing relationships active as of this date"
+          >
+            <button type="button" onClick={() => setFilterPanelOpen(true)} className="hover:underline whitespace-nowrap">
+              As of {asOf}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAsOf('')}
+              aria-label="Clear As of date filter"
+              className="px-1 text-zinc-400 hover:text-zinc-100"
+            >
+              ×
+            </button>
+          </span>
+        )}
+      {/* Behind the canvas, which is transparent; its labels float above */}
+      {cyInstance && expandedGroups.length > 0 && (
+        <GraphIslands
+          cy={cyInstance}
+          groups={expandedGroups}
+          onlyIds={focusIds}
+          onCollapse={(id) => setCollapsedGroupIds((prev) => new Set([...prev, id]))}
+        />
+      )}
       <div
         ref={containerRef}
         onMouseLeave={() => setHoveredEdge(null)}
@@ -2160,8 +1956,83 @@ export const GraphView: React.FC<GraphViewProps> = ({
           e.dataTransfer.dropEffect = 'copy';
         }}
         onDrop={handleCanvasDrop}
-        className={`w-full h-full ${(isConnectKeyPressed || isConnectModeActive) ? 'cursor-crosshair' : ''}`}
+        className={`relative z-[1] w-full h-full ${(isConnectKeyPressed || isConnectModeActive) ? 'cursor-crosshair' : ''}`}
       />
+
+      {lassoActive && <LassoOverlay onSelect={handleLasso} onCancel={() => setLassoActive(false)} />}
+      {projectData.entities.length === 0 && (!showNotesOnGraph || (projectData.notes?.length ?? 0) === 0) && (
+        <EmptyState
+          overlay
+          icon={<Network />}
+          title="No entities in this case yet"
+          description="Create an entity, drag a type from the palette onto the canvas, or import tool output to begin mapping connections."
+          actions={
+            <>
+              <button type="button" onClick={onCreateEntity} className="t-btn t-btn-primary">
+                <Plus className="w-3 h-3" />
+                <span>New entity</span>
+              </button>
+              {!isPaletteOpen && (
+                <button type="button" onClick={() => setIsPaletteOpen(true)} className="t-btn">
+                  <Layers className="w-3 h-3" />
+                  <span>Open palette</span>
+                </button>
+              )}
+            </>
+          }
+        />
+      )}
+      {projectData.entities.length > 0 && visibleCounts.nodes === 0 && (
+        <EmptyState
+          overlay
+          icon={<SlidersHorizontal />}
+          title="All entities are hidden by filters"
+          description="Broaden your search or reset active type filters, focus mode, and hidden nodes to bring the graph back into view."
+          actions={
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setAsOf('');
+                setFocus(null);
+                setHiddenNodeIds(new Set());
+                setSelectedEntityTypes(new Set(ENTITY_TYPES.map((t) => t.type)));
+                setSelectedStatuses(new Set(RELATIONSHIP_STATUSES.map((s) => s.status)));
+              }}
+              className="t-btn t-btn-primary"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Show all entities</span>
+            </button>
+          }
+        />
+      )}
+      {focus && focusIds && (
+        <GraphFocusBar
+          name={focusName}
+          depth={focus.depth}
+          shown={focusIds.size}
+          total={visibleCounts.nodes}
+          onDepthChange={(depth) => setFocus({ id: focus.id, depth })}
+          onExit={() => setFocus(null)}
+        />
+      )}
+      {legendOpen && !isNarrow && (
+        <GraphLegend
+          palette={palette}
+          typeCounts={typeCounts}
+          selectedEntityTypes={selectedEntityTypes}
+          onToggleType={toggleEntityType}
+          statuses={usedStatuses}
+          showNotes={showNotesOnGraph && !!projectData.notes?.length}
+          showCollections={clusterLeaves || collapsedGroupIds.size > 0}
+          onClose={toggleLegend}
+          className={isPaletteOpen ? 'left-[196px]' : 'left-2'}
+        />
+      )}
+      {minimapOpen && !isNarrow && cyInstance && visibleCounts.nodes > 0 && (
+        <GraphMinimap cy={cyInstance} palette={palette} onlyIds={focusIds} />
+      )}
 
       {/* Maltego Entity Palette */}
       <EntityPalette
@@ -2173,770 +2044,84 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
       {/* Maltego Transform Output Console */}
       <TransformConsole
-        logs={transformLogs}
-        activeTransformName={activeRunningTransform?.name}
-        activeEntityName={activeRunningTransform?.entityName}
-        isRunning={isRunningTransform}
-        onClearLogs={() => setTransformLogs([])}
+        logs={transforms.logs}
+        activeTransformName={transforms.active?.name}
+        activeEntityName={transforms.active?.entityName}
+        isRunning={transforms.isRunning}
+        onClearLogs={transforms.clearLogs}
       />
 
       {/* Dropped Entity Name Modal / Prompt */}
       {droppedEntityPrompt?.isOpen && (
-        <div className="fixed inset-0 z-[70] bg-[var(--t-overlay)] flex items-center justify-center p-4">
-          <div className="bg-[var(--t-raised)] border border-[var(--t-border)] rounded max-w-sm w-full p-4 shadow-popover text-xs space-y-3 animate-in zoom-in-95 duration-100">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <div
-                  className="w-6 h-6 rounded flex items-center justify-center"
-                  style={{
-                    backgroundColor: `${getEntityTypeColor(droppedEntityPrompt.type)}25`,
-                    color: getEntityTypeColor(droppedEntityPrompt.type),
-                    border: `1px solid ${getEntityTypeColor(droppedEntityPrompt.type)}60`,
-                  }}
-                >
-                  <EntityIcon type={droppedEntityPrompt.type} className="w-3.5 h-3.5" />
-                </div>
-                <span className="font-semibold text-white capitalize text-sm">
-                  Add {getEntityTypeLabel(droppedEntityPrompt.type)}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDroppedEntityPrompt(null)}
-                className="text-zinc-400 hover:text-white p-1 rounded"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                const name = droppedEntityName.trim() || `New ${droppedEntityPrompt.type}`;
-                if (onCreateEntityAtPosition) {
-                  await onCreateEntityAtPosition(droppedEntityPrompt.type, droppedEntityPrompt.position, name);
-                }
-                setDroppedEntityPrompt(null);
-                setDroppedEntityName('');
-              }}
-              className="space-y-3"
-            >
-              <div>
-                <label className="block text-[11px] text-zinc-500 mb-1">
-                  Entity Value / Name
-                </label>
-                <input
-                  type="text"
-                  autoFocus
-                  value={droppedEntityName}
-                  onChange={(e) => setDroppedEntityName(e.target.value)}
-                  placeholder={
-                    droppedEntityPrompt.type === 'domain'
-                      ? 'e.g. example.com'
-                      : droppedEntityPrompt.type === 'ip'
-                      ? 'e.g. 1.1.1.1'
-                      : droppedEntityPrompt.type === 'email'
-                      ? 'e.g. user@target.org'
-                      : droppedEntityPrompt.type === 'account'
-                      ? 'e.g. username'
-                      : 'e.g. Name'
-                  }
-                  className="w-full bg-[var(--t-hover)] border border-[var(--t-border)] focus:border-[var(--t-accent)] rounded-lg px-2.5 py-2 text-xs text-white placeholder-zinc-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-end space-x-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setDroppedEntityPrompt(null)}
-                  className="px-3 py-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-3 py-1.5 bg-obsidian-accent hover:bg-obsidian-accentHover text-on-accent font-medium rounded-lg shadow-sm transition-colors"
-                >
-                  Place Node
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <DroppedEntityPrompt
+          key={`${droppedEntityPrompt.type}:${droppedEntityPrompt.position.x}:${droppedEntityPrompt.position.y}`}
+          type={droppedEntityPrompt.type}
+          position={droppedEntityPrompt.position}
+          onCreate={async (type, position, name) => {
+            if (onCreateEntityAtPosition) await onCreateEntityAtPosition(type, position, name);
+          }}
+          onClose={() => setDroppedEntityPrompt(null)}
+        />
       )}
 
       {/* SVG Overlay for Interactive Relationship Dragging */}
-      {connectionDrag && (
-        <svg className="fixed inset-0 w-screen h-screen pointer-events-none z-50">
-          <defs>
-            <marker
-              id="rel-arrow-head"
-              viewBox="0 0 10 10"
-              refX="6"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#8b5cf6" />
-            </marker>
-          </defs>
-          <path
-            d={`M ${connectionDrag.startX} ${connectionDrag.startY} Q ${(connectionDrag.startX + connectionDrag.currentX) / 2} ${(connectionDrag.startY + connectionDrag.currentY) / 2 - 25}, ${connectionDrag.currentX} ${connectionDrag.currentY}`}
-            stroke="#8b5cf6"
-            strokeWidth="2.5"
-            strokeDasharray="6,4"
-            fill="none"
-            markerEnd="url(#rel-arrow-head)"
-          />
-          <circle cx={connectionDrag.startX} cy={connectionDrag.startY} r="4.5" fill="#8b5cf6" />
-          <circle
-            cx={connectionDrag.currentX}
-            cy={connectionDrag.currentY}
-            r={connectionDrag.targetId ? '8' : '4.5'}
-            fill={connectionDrag.targetId ? '#10b981' : '#8b5cf6'}
-            stroke={connectionDrag.targetId ? '#ffffff' : 'none'}
-            strokeWidth="2"
-          />
-        </svg>
-      )}
-
-      {/* Floating Drag Label near cursor */}
-      {connectionDrag && (
-        <div
-          className="fixed pointer-events-none z-50 transform -translate-x-1/2 -translate-y-12 bg-[var(--t-hover)]/95 border border-indigo-500/40 text-white px-3 py-1.5 rounded-full shadow-popover text-xs flex items-center space-x-2"
-          style={{ left: connectionDrag.currentX, top: connectionDrag.currentY }}
-        >
-          <Share2 className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-          {connectionDrag.targetName ? (
-            <span className="font-medium">
-              Connect to <b className="text-emerald-300">{connectionDrag.targetName}</b>
-            </span>
-          ) : (
-            <span className="text-zinc-300">
-              Drag from <b className="text-purple-300">{connectionDrag.sourceName}</b> to target node
-            </span>
-          )}
-        </div>
-      )}
+      {connectionDrag && <ConnectionDragOverlay drag={connectionDrag} />}
 
       {/* Hover tooltip: compact facts about the entity under the cursor */}
-      {hoveredNode && !contextMenu.visible && (() => {
-        const width = 260;
-        const padding = 12;
-        let left = hoveredNode.x + 16;
-        let top = hoveredNode.y + 12;
-        if (typeof window !== 'undefined') {
-          if (left + width > window.innerWidth - padding) left = hoveredNode.x - width - 16;
-          if (left < padding) left = padding;
-          if (top + 200 > window.innerHeight - padding) top = Math.max(padding, hoveredNode.y - 200);
-        }
-
-        if (hoveredNode.isNote && hoveredNote) {
-          return (
-            <div className="t-menu fixed z-40 pointer-events-none !py-2 !px-2.5 space-y-1" style={{ left, top, width }}>
-              <div className="t-label">Note</div>
-              <div className="text-[12.5px] font-semibold text-zinc-50 leading-snug">{hoveredNote.title}</div>
-              <div className="text-[11.5px] text-zinc-400 line-clamp-3">{hoveredNote.markdownBody.slice(0, 180)}</div>
-            </div>
-          );
-        }
-
-        if (hoveredEntity) {
-          const typeColor = getEntityTypeColor(hoveredEntity.type);
-          return (
-            <div className="t-menu fixed z-40 pointer-events-none !py-2 text-[12px]" style={{ left, top, width }}>
-              <div className="px-2.5 space-y-0.5">
-                <div className="flex items-center gap-1.5">
-                  <span className="t-swatch" style={{ background: typeColor }} />
-                  <span className="t-label" style={{ color: typeColor }}>{getEntityTypeLabel(hoveredEntity.type)}</span>
-                  <span className="ml-auto font-mono text-[10.5px] text-zinc-500 tabular-nums">
-                    {hoveredEntityRelations.length} links
-                  </span>
-                </div>
-                <div className="text-[12.5px] font-semibold text-zinc-50 leading-snug break-words">{hoveredEntity.name}</div>
-                {hoveredEntity.aliases?.length > 0 && (
-                  <div className="text-[11px] text-zinc-500 truncate">aka {hoveredEntity.aliases.join(' · ')}</div>
-                )}
-              </div>
-              {hoveredEntityRelations.length > 0 && (
-                <div className="mt-1.5 pt-1.5 border-t border-[var(--t-border)] px-2.5 space-y-[3px]">
-                  {hoveredEntityRelations.slice(0, 4).map((rel) => {
-                    const s = rel.source_entity || (rel as any).source;
-                    const t = rel.target_entity || (rel as any).target;
-                    const isSource = s === hoveredEntity.id;
-                    const otherId = isSource ? t : s;
-                    const other = projectData.entities.find((e) => e.id === otherId);
-                    return (
-                      <div key={rel.id} className="flex items-center gap-1.5 text-[11px] min-w-0">
-                        <span className="font-mono text-zinc-600 w-2.5 shrink-0">{isSource ? '→' : '←'}</span>
-                        <span className="font-mono text-zinc-500 shrink-0 max-w-[90px] truncate">{rel.type}</span>
-                        <span className="text-zinc-300 truncate">{other ? other.name : otherId}</span>
-                      </div>
-                    );
-                  })}
-                  {hoveredEntityRelations.length > 4 && (
-                    <div className="text-[10.5px] text-zinc-600 pl-4">+{hoveredEntityRelations.length - 4} more</div>
-                  )}
-                </div>
-              )}
-              {hoveredEntityNotesPreview && (
-                <div className="mt-1.5 pt-1.5 border-t border-[var(--t-border)] px-2.5 text-[11px] text-zinc-400 line-clamp-2">
-                  {hoveredEntityNotesPreview}
-                </div>
-              )}
-            </div>
-          );
-        }
-        return null;
-      })()}
+      {hoveredNode && !contextMenu.visible && <NodeHoverCard hover={hoveredNode} projectData={projectData} />}
 
       {/* Edge hover: evidence trail of the relationship (issue #2) */}
-      {hoveredEdge && !hoveredNode && !contextMenu.visible && (() => {
-        const rel = projectData.relationships.find((r) => r.id === hoveredEdge.id);
-        if (!rel) return null;
-        const width = 280;
-        let left = hoveredEdge.x + 14;
-        let top = hoveredEdge.y + 12;
-        if (left + width > window.innerWidth - 12) left = hoveredEdge.x - width - 14;
-        if (top + 180 > window.innerHeight - 12) top = Math.max(12, hoveredEdge.y - 180);
-        const cls = EVIDENCE_CLASSES.find((c) => c.cls === evidenceClassOf(rel.status));
-        const srcName = projectData.entities.find((e) => e.id === rel.source_entity)?.name || rel.source_entity;
-        const tgtName = projectData.entities.find((e) => e.id === rel.target_entity)?.name || rel.target_entity;
-        const evidence = (rel.evidence || []).map((id) => ({ id, src: projectData.sources.find((s) => s.id === id) }));
-        return (
-          <div className="t-menu fixed z-40 pointer-events-none !py-2 text-[12px]" style={{ left, top, width }}>
-            <div className="px-2.5 space-y-0.5">
-              <div className="flex items-center gap-1.5">
-                <span className="t-label">{rel.type}</span>
-                <span className="ml-auto text-[10.5px] text-zinc-400">{cls?.label}</span>
-              </div>
-              <div className="text-[11.5px] text-zinc-200 truncate">{srcName} {rel.directed !== false ? '→' : '—'} {tgtName}</div>
-            </div>
-            <div className="mt-1.5 pt-1.5 border-t border-[var(--t-border)] px-2.5 space-y-[3px]">
-              {evidence.length === 0 && <div className="text-[11px] text-amber-400/90">No evidence sources attached</div>}
-              {evidence.slice(0, 4).map(({ id, src }) => (
-                <div key={id} className="text-[11px] min-w-0">
-                  <div className="text-zinc-300 truncate">{src ? src.title : id}</div>
-                  {src && (
-                    <div className="font-mono text-[10px] text-zinc-500 truncate">
-                      {src.accessed_at ? String(src.accessed_at).slice(0, 10) : ''}{src.url ? ` · ${src.url}` : ''}
-                    </div>
-                  )}
-                </div>
-              ))}
-              {evidence.length > 4 && <div className="text-[10.5px] text-zinc-600">+{evidence.length - 4} more</div>}
-            </div>
-          </div>
-        );
-      })()}
+      {hoveredEdge && !hoveredNode && !contextMenu.visible && <EdgeHoverCard hover={hoveredEdge} projectData={projectData} />}
 
-      {/* Transient feedback, bottom-left of the canvas */}
+      {/* Transient feedback, bottom centre (the legend and minimap use the corners) */}
       {toastMessage && (
-        <div className="absolute bottom-[30px] left-2 z-30 px-2 h-[22px] flex items-center bg-[var(--t-raised)] border border-[var(--t-border)] rounded-[3px] text-[11.5px] text-zinc-300 pointer-events-none">
+        <div className="absolute bottom-[34px] left-1/2 -translate-x-1/2 z-30 px-2 h-[22px] flex items-center bg-[var(--t-raised)] border border-[var(--t-border)] rounded-[3px] text-[11.5px] text-zinc-300 pointer-events-none">
           {toastMessage}
         </div>
       )}
 
       {/* Custom Context Menu */}
-      {contextMenu.visible && (() => {
-        const width = 240;
-        const padding = 12;
-        let left = contextMenu.x;
-        let top = contextMenu.y;
-
-        // Accurate height estimate based on menu target type
-        const estimatedHeight =
-          contextMenu.targetType === 'node'
-            ? contextMenu.isNote
-              ? 210
-              : 270
-            : contextMenu.targetType === 'edge'
-            ? 190
-            : 175;
-
-        if (typeof window !== 'undefined') {
-          if (left + width > window.innerWidth - padding) {
-            left = window.innerWidth - width - padding;
+      {contextMenu.visible && (
+        <GraphContextMenu
+          menu={contextMenu}
+          projectData={projectData}
+          layoutName={layoutName}
+          hiddenCount={hiddenNodeIds.size}
+          isFocused={!!focus}
+          onClose={() => setContextMenu((prev) => ({ ...prev, visible: false }))}
+          showToast={showToast}
+          onCreateEntity={onCreateEntity}
+          onFit={() => cyRef.current?.fit(undefined, 40)}
+          onRunLayout={() => runUserLayout(layoutName)}
+          onSavePositions={onSavePositions ? handleSavePositions : undefined}
+          onUnhideAll={() => setHiddenNodeIds(new Set())}
+          onClearFocus={() => setFocus(null)}
+          onOpenEntity={onOpenEntity}
+          onOpenNote={onOpenNote}
+          onDeleteEntity={onDeleteEntity}
+          onDeleteNote={onDeleteNote}
+          onCreateRelationshipFromEntity={onCreateRelationshipFromEntity}
+          onRunTransform={transforms.run}
+          onFocusNeighborhood={focusOn}
+          onExpandGroup={expandGroup}
+          onSelectNeighbors={selectNeighbors}
+          onSelectByType={selectByType}
+          onHideNode={(id) => setHiddenNodeIds((prev) => new Set([...prev, id]))}
+          selectedEntityIds={
+            cyRef.current
+              ? cyRef.current
+                  .$('node:selected')
+                  .toArray()
+                  .filter((n) => !n.data('isNote') && !n.data('isGroup'))
+                  .map((n) => n.id())
+              : []
           }
-          if (left < padding) left = padding;
-
-          // If menu extends past bottom, flip it to open upwards from the cursor
-          if (top + estimatedHeight > window.innerHeight - padding) {
-            top = Math.max(padding, contextMenu.y - estimatedHeight);
-          }
-          if (top < padding) top = padding;
-        }
-
-        return (
-          <div
-            data-context-menu
-            className="t-menu fixed z-[80] w-60 select-none"
-            style={{ top: `${top}px`, left: `${left}px` }}
-          >
-            {/* Background Canvas Menu */}
-            {contextMenu.targetType === 'background' && (
-              <>
-                <div className="px-2.5 pt-1 pb-1.5 border-b border-[var(--t-border)] mb-[3px]">
-                  <div className="flex items-center space-x-1.5 text-white font-semibold text-xs">
-                    <Layers className="w-3.5 h-3.5 text-obsidian-accent" />
-                    <span>Investigation Canvas</span>
-                  </div>
-                  <div className="text-[10px] text-zinc-400 mt-0.5">
-                    {projectData.entities.length} entities • {projectData.relationships.length} relationships
-                  </div>
-                </div>
-
-                <div className="space-y-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onCreateEntity();
-                      setContextMenu((prev) => ({ ...prev, visible: false }));
-                    }}
-                    className="t-menu-item"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add New Entity</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cyRef.current?.fit(undefined, 40);
-                      setContextMenu((prev) => ({ ...prev, visible: false }));
-                    }}
-                    className="t-menu-item"
-                  >
-                    <Maximize2 className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>Fit Graph to Screen</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      runLayout(layoutName);
-                      setContextMenu((prev) => ({ ...prev, visible: false }));
-                    }}
-                    className="t-menu-item"
-                  >
-                    <div className="flex items-center space-x-2">
-                      <RotateCcw className="w-3.5 h-3.5 text-zinc-400" />
-                      <span>Re-run Layout</span>
-                    </div>
-                    <span className="text-[10px] text-zinc-500 font-mono capitalize">{layoutName}</span>
-                  </button>
-
-                  {onSavePositions && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleSavePositions();
-                        setContextMenu((prev) => ({ ...prev, visible: false }));
-                        showToast('Graph layout positions saved');
-                      }}
-                      className="t-menu-item"
-                    >
-                      <Save className="w-3.5 h-3.5 opacity-70" />
-                      <span>Save Node Positions</span>
-                    </button>
-                  )}
-
-                  {hiddenNodeIds.size > 0 && (
-                    <>
-                      <div className="t-menu-sep" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setHiddenNodeIds(new Set());
-                          setContextMenu((prev) => ({ ...prev, visible: false }));
-                          showToast(`Restored ${hiddenNodeIds.size} hidden nodes`);
-                        }}
-                        className="t-menu-item"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>Unhide All ({hiddenNodeIds.size})</span>
-                      </button>
-                    </>
-                  )}
-
-                  {focusedNodeId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearFocus();
-                        setContextMenu((prev) => ({ ...prev, visible: false }));
-                      }}
-                      className="t-menu-item"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 text-zinc-400" />
-                      <span>Clear Isolation</span>
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-
-            {/* Note Node Menu */}
-            {contextMenu.targetType === 'node' && contextMenu.isNote && selectedNodeNote && (
-              <>
-                <div className="px-2.5 pt-1 pb-1.5 border-b border-[var(--t-border)] mb-[3px]">
-                  <div className="flex items-center space-x-2">
-                    <div className="w-6 h-6 rounded bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
-                      <FileText className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-white text-xs truncate">
-                        {selectedNodeNote.title}
-                      </div>
-                      <div className="text-[10px] text-zinc-400 font-mono truncate">{selectedNodeNote.id}</div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenNote?.(selectedNodeNote.id);
-                      setContextMenu((prev) => ({ ...prev, visible: false }));
-                    }}
-                    className="t-menu-item"
-                  >
-                    <div className="flex items-center space-x-2">
-                      <ExternalLink className="w-3.5 h-3.5 text-obsidian-accent" />
-                      <span>Open Note</span>
-                    </div>
-                    <span className="text-[10px] text-zinc-500 font-mono">Double Click</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => copyToClipboard(selectedNodeNote.title, 'title')}
-                    className="t-menu-item"
-                  >
-                    <Copy className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>Copy Note Title</span>
-                  </button>
-
-                  <div className="t-menu-sep" />
-
-                  {onDeleteNote && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDeleteNote(selectedNodeNote.id);
-                        setContextMenu((prev) => ({ ...prev, visible: false }));
-                      }}
-                      className="t-menu-item !text-rose-400 hover:!bg-rose-500/70 hover:!text-on-accent"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete Note</span>
-                    </button>
-                  )}
-                </div>
-              </>
-            )}
-
-            {/* Entity Node Menu */}
-            {contextMenu.targetType === 'node' && !contextMenu.isNote && selectedNodeEntity && (() => {
-              const typeColor = getEntityTypeColor(selectedNodeEntity.type);
-              return (
-                <>
-                  <div className="px-2.5 pt-1 pb-1.5 border-b border-[var(--t-border)] mb-[3px]">
-                    <div className="flex items-center space-x-2">
-                      <div
-                        className="w-6 h-6 rounded flex items-center justify-center shrink-0"
-                        style={{
-                          backgroundColor: `${typeColor}25`,
-                          border: `1px solid ${typeColor}60`,
-                          color: typeColor,
-                        }}
-                      >
-                        <EntityIcon type={selectedNodeEntity.type} className="w-3.5 h-3.5" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-white text-xs truncate">
-                          {selectedNodeEntity.name}
-                        </div>
-                        <div className="flex items-center space-x-1.5 text-[10px] text-zinc-400">
-                          <span
-                            className="font-medium text-[9px] uppercase tracking-wider"
-                            style={{ color: typeColor }}
-                          >
-                            {selectedNodeEntity.type}
-                          </span>
-                          <span className="text-zinc-600">•</span>
-                          <span className="font-mono text-zinc-500 truncate">{selectedNodeEntity.id}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-0.5">
-                    {/* Maltego Transforms Runner Section */}
-                    {(() => {
-                      const nodeTransforms = getTransformsForEntity(selectedNodeEntity.type);
-                      if (nodeTransforms.length === 0) return null;
-
-                      return (
-                        <div className="mb-1.5 pb-1.5 border-b border-[var(--t-border)]">
-                          <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-amber-400 flex items-center justify-between">
-                            <span className="flex items-center space-x-1">
-                              <Zap className="w-3 h-3 fill-amber-400/20" />
-                              <span>Maltego Transforms</span>
-                            </span>
-                            <span className="text-[9px] text-zinc-500 font-mono font-normal">
-                              {nodeTransforms.length} available
-                            </span>
-                          </div>
-
-                          <div className="space-y-0.5 max-h-48 overflow-y-auto custom-scrollbar">
-                            {nodeTransforms.map((t) => (
-                              <button
-                                key={t.id}
-                                type="button"
-                                onClick={() => {
-                                  handleExecuteTransform(selectedNodeEntity, t);
-                                  setContextMenu((prev) => ({ ...prev, visible: false }));
-                                }}
-                                className="w-full px-2 py-1 flex items-center justify-between text-left hover:bg-amber-500/15 text-zinc-200 hover:text-on-accent rounded-md transition-colors group"
-                              >
-                                <div className="flex items-center space-x-1.5 min-w-0">
-                                  {t.isMachine ? (
-                                    <ScanSearch className="w-3 h-3 text-purple-400 shrink-0" />
-                                  ) : (
-                                    <Zap className="w-3 h-3 text-amber-400 shrink-0" />
-                                  )}
-                                  <span className="text-[11px] truncate group-hover:text-amber-300 font-medium">
-                                    {t.name}
-                                  </span>
-                                </div>
-                                {t.isMachine && (
-                                  <span className="text-[8px] font-bold uppercase tracking-wider text-purple-400 bg-purple-500/20 px-1 py-0.2 rounded shrink-0">
-                                    Machine
-                                  </span>
-                                )}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onOpenEntity(selectedNodeEntity.id);
-                        setContextMenu((prev) => ({ ...prev, visible: false }));
-                      }}
-                      className="t-menu-item"
-                    >
-                      <div className="flex items-center space-x-2">
-                        <ExternalLink className="w-3.5 h-3.5 text-obsidian-accent" />
-                        <span>Open Entity Markdown</span>
-                      </div>
-                      <span className="text-[10px] text-zinc-500 font-mono">Double Click</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onCreateRelationshipFromEntity(selectedNodeEntity.id);
-                        setContextMenu((prev) => ({ ...prev, visible: false }));
-                      }}
-                      className="t-menu-item"
-                    >
-                      <Share2 className="w-3.5 h-3.5 opacity-70" />
-                      <span>Connect with Relationship</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        focusNodeNeighborhood(selectedNodeEntity.id);
-                        setContextMenu((prev) => ({ ...prev, visible: false }));
-                      }}
-                      className="t-menu-item"
-                    >
-                      <Crosshair className="w-3.5 h-3.5 opacity-70" />
-                      <span>Focus & Isolate Neighbors</span>
-                    </button>
-
-                    {/* Maltego Graph Selection Tools */}
-                    <div className="space-y-0.5 py-1 border-t border-[var(--t-border)] my-1">
-                      <div className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-zinc-500">
-                        Investigation Selection
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          selectNeighbors(selectedNodeEntity.id, 'all');
-                          setContextMenu((prev) => ({ ...prev, visible: false }));
-                        }}
-                        className="t-menu-item"
-                      >
-                        <Share2 className="w-3.5 h-3.5 opacity-70" />
-                        <span>Select All Neighbors</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          selectByType(selectedNodeEntity.type);
-                          setContextMenu((prev) => ({ ...prev, visible: false }));
-                        }}
-                        className="t-menu-item"
-                      >
-                        <Boxes className="w-3.5 h-3.5 opacity-70" />
-                        <span>Select All {selectedNodeEntity.type} Nodes</span>
-                      </button>
-                    </div>
-
-                    <div className="t-menu-sep" />
-
-                    <button
-                      type="button"
-                      onClick={() => copyToClipboard(selectedNodeEntity.name, 'name')}
-                      className="t-menu-item"
-                    >
-                      <Copy className="w-3.5 h-3.5 text-zinc-400" />
-                      <span>Copy Entity Name</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => copyToClipboard(selectedNodeEntity.id, 'ID')}
-                      className="t-menu-item"
-                    >
-                      <Hash className="w-3.5 h-3.5 text-zinc-400" />
-                      <span>Copy Entity ID</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHiddenNodeIds((prev) => new Set([...prev, selectedNodeEntity.id]));
-                        setContextMenu((prev) => ({ ...prev, visible: false }));
-                        showToast(`Hidden "${selectedNodeEntity.name}" from graph`);
-                      }}
-                      className="t-menu-item"
-                    >
-                      <EyeOff className="w-3.5 h-3.5 text-zinc-400" />
-                      <span>Hide from Canvas</span>
-                    </button>
-
-                    <div className="t-menu-sep" />
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onDeleteEntity(selectedNodeEntity.id);
-                        setContextMenu((prev) => ({ ...prev, visible: false }));
-                      }}
-                      className="t-menu-item !text-rose-400 hover:!bg-rose-500/70 hover:!text-on-accent"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete Entity</span>
-                    </button>
-                  </div>
-                </>
-              );
-            })()}
-
-            {/* Edge Menu */}
-            {contextMenu.targetType === 'edge' && selectedEdge && (
-              <>
-                <div className="px-2.5 pt-1 pb-1.5 border-b border-[var(--t-border)] mb-[3px]">
-                  <div className="text-[10px] uppercase font-mono text-purple-400 font-semibold mb-0.5">
-                    {selectedEdge.type}
-                  </div>
-                  <div className="text-xs text-white font-medium truncate flex items-center space-x-1">
-                    <span className="truncate">
-                      {edgeSourceEntity
-                        ? edgeSourceEntity.name
-                        : selectedEdge.source_entity || (selectedEdge as any).source}
-                    </span>
-                    <span className="text-zinc-500 shrink-0">→</span>
-                    <span className="truncate">
-                      {edgeTargetEntity
-                        ? edgeTargetEntity.name
-                        : selectedEdge.target_entity || (selectedEdge as any).target}
-                    </span>
-                  </div>
-                  <div className="mt-1 flex items-center space-x-2 text-[10px] text-zinc-400">
-                    <span>Status:</span>
-                    <span className="font-mono text-zinc-300 capitalize">{selectedEdge.status}</span>
-                  </div>
-                </div>
-
-                <div className="space-y-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenRelationship(selectedEdge.id);
-                      setContextMenu((prev) => ({ ...prev, visible: false }));
-                    }}
-                    className="t-menu-item"
-                  >
-                    <div className="flex items-center space-x-2">
-                      <ExternalLink className="w-3.5 h-3.5 text-obsidian-accent" />
-                      <span>Open Relationship</span>
-                    </div>
-                    <span className="text-[10px] text-zinc-500 font-mono">Double Click</span>
-                  </button>
-
-                  {/* Confirm Unverified Relationship */}
-                  {onConfirmRelationship && (selectedEdge.status === 'unverified' || selectedEdge.status === 'candidate') && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onConfirmRelationship(selectedEdge.id);
-                        setContextMenu((prev) => ({ ...prev, visible: false }));
-                        showToast(`Confirmed relationship: ${selectedEdge.type}`);
-                      }}
-                      className="w-full px-2.5 py-1.5 flex items-center space-x-2 text-emerald-400 hover:text-emerald-200 hover:bg-emerald-950/60 rounded-lg text-left transition-colors font-medium"
-                    >
-                      <CheckCheck className="w-3.5 h-3.5 opacity-70" />
-                      <span>Confirm Relationship</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const src = edgeSourceEntity
-                        ? edgeSourceEntity.name
-                        : selectedEdge.source_entity || (selectedEdge as any).source;
-                      const tgt = edgeTargetEntity
-                        ? edgeTargetEntity.name
-                        : selectedEdge.target_entity || (selectedEdge as any).target;
-                      copyToClipboard(`${src} —[${selectedEdge.type}]→ ${tgt}`, 'relationship info');
-                    }}
-                    className="t-menu-item"
-                  >
-                    <Copy className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>Copy Relationship Text</span>
-                  </button>
-
-                  <div className="t-menu-sep" />
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDeleteRelationship(selectedEdge.id);
-                      setContextMenu((prev) => ({ ...prev, visible: false }));
-                    }}
-                    className="t-menu-item !text-rose-400 hover:!bg-rose-500/70 hover:!text-on-accent"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Relationship</span>
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        );
-      })()}
+          onRunTool={onRunToolOnEntities}
+          onOpenRelationship={onOpenRelationship}
+          onConfirmRelationship={onConfirmRelationship}
+          onDeleteRelationship={onDeleteRelationship}
+        />
+      )}
 
       {/* Relationship Discovery Modal */}
       <RelationshipDiscoveryModal

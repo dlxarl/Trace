@@ -49,6 +49,17 @@ export function hasPortablePython(root: string): boolean {
   return fs.existsSync(portablePythonExe(root)) && fs.existsSync(path.join(root, PORTABLE_PYTHON.version, '.complete'));
 }
 
+/**
+ * NixOS has no /lib64/ld-linux*, so the prebuilt python-build-standalone
+ * binaries do not start there (unless nix-ld is enabled).
+ */
+export function isNixOS(exists: (p: string) => boolean = fs.existsSync, platform = process.platform): boolean {
+  return platform === 'linux' && exists('/etc/NIXOS');
+}
+
+export const NIXOS_PYTHON_HINT =
+  'On NixOS the portable Python does not run. Install Trace from its Nix flake (it brings Python), or add python3 to your system or user packages.';
+
 type Log = (line: string, stream: 'stdout' | 'stderr' | 'info') => void;
 
 function run(cmd: string, args: string[]): Promise<{ code: number | null; out: string }> {
@@ -72,6 +83,7 @@ export async function installPortablePython(
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: true; exe: string } | { ok: false; error: string }> {
   if (hasPortablePython(root)) return { ok: true, exe: portablePythonExe(root) };
+  if (isNixOS()) return { ok: false, error: NIXOS_PYTHON_HINT };
   const build = portableBuildFor();
   if (!build) return { ok: false, error: `No portable Python build for ${process.platform}-${process.arch}. Install Python 3.9+ manually.` };
 

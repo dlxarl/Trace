@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { useEscapeKey } from '@/components/common/Dialog';
-import { X, FolderPlus } from 'lucide-react';
+import { Dialog } from '@/components/common/Dialog';
 import { CASE_TEMPLATES, getTemplate } from '@/services/templates/caseTemplates';
 
 interface NewProjectModalProps {
@@ -20,9 +19,6 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   const [subject, setSubject] = useState('');
   const template = getTemplate(templateId);
 
-  useEscapeKey(isOpen, onClose);
-  if (!isOpen) return null;
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
@@ -35,95 +31,90 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] bg-[var(--t-overlay)] flex items-center justify-center p-4">
-      <div className="bg-[var(--t-panel)] border border-[var(--t-border-strong)] rounded-[4px] max-w-md w-full shadow-popover overflow-hidden text-[12px]">
-        <div className="h-[32px] flex items-center justify-between pl-3 pr-1.5 border-b border-[var(--t-border)]">
-          <div className="flex items-center space-x-2 font-semibold text-obsidian-text">
-            <FolderPlus className="w-4 h-4 text-obsidian-accent" />
-            <span>New Investigation Project</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="t-icon-btn"
-          >
-            <X className="w-4 h-4" />
+    <Dialog
+      isOpen={isOpen}
+      onClose={onClose}
+      title="New investigation"
+      width={460}
+      footer={
+        <>
+          <button type="button" onClick={onClose} className="t-btn">
+            Cancel
           </button>
+          <button type="submit" form="new-project-form" disabled={!name.trim()} className="t-btn t-btn-primary">
+            Create investigation
+          </button>
+        </>
+      }
+    >
+      <form id="new-project-form" onSubmit={handleSubmit} className="p-3.5 space-y-3.5">
+        <div>
+          <div className="block text-[11px] text-zinc-500 mb-1">Start from</div>
+          <div className="grid grid-cols-1 gap-1" role="radiogroup" aria-label="Template">
+            {CASE_TEMPLATES.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="radio"
+                aria-checked={templateId === t.id}
+                onClick={() => setTemplateId(t.id)}
+                className={`text-left px-2.5 py-1.5 rounded-[3px] border ${
+                  templateId === t.id ? 'border-[var(--t-accent)] bg-[var(--t-active)]' : 'border-[var(--t-border)] hover:bg-[var(--t-hover)]'
+                }`}
+              >
+                <span className="text-zinc-100 font-medium">{t.name}</span>
+                <span className="block text-[11px] text-zinc-500">{t.summary}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-4 space-y-4">
-          <div>
-            <div className="block text-[11px] text-zinc-500 mb-1">Start from</div>
-            <div className="grid grid-cols-1 gap-1" role="radiogroup" aria-label="Template">
-              {CASE_TEMPLATES.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={templateId === t.id}
-                  onClick={() => setTemplateId(t.id)}
-                  className={`text-left px-2.5 py-1.5 rounded-[3px] border ${templateId === t.id ? 'border-[var(--t-accent)] bg-[var(--t-active)]' : 'border-[var(--t-border)] hover:bg-[var(--t-hover)]'}`}
-                >
-                  <span className="text-zinc-100">{t.name}</span>
-                  <span className="block text-[11px] text-zinc-500">{t.summary}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+        <div>
+          <label htmlFor="new-project-name" className="block text-[11px] text-zinc-500 mb-1">
+            Investigation name *
+          </label>
+          <input
+            id="new-project-name"
+            type="text"
+            autoFocus
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="e.g. Operation Nightfall, Domain Cluster Research…"
+            className="t-input"
+            required
+          />
+        </div>
 
+        {template.subject && (
           <div>
-            <label className="block text-[11px] text-zinc-500 mb-1">
-              Project Name *
+            <label htmlFor="new-project-subject" className="block text-[11px] text-zinc-500 mb-1">
+              {template.subject.label} (optional)
             </label>
             <input
+              id="new-project-subject"
               type="text"
-              autoFocus
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Operation Nightfall, Domain Clustered Research..."
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              placeholder={template.subject.placeholder}
               className="t-input"
-              required
             />
           </div>
+        )}
 
-          {template.subject && (
-            <div>
-              <label className="block text-[11px] text-zinc-500 mb-1">{template.subject.label} (optional)</label>
-              <input type="text" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder={template.subject.placeholder} className="t-input" />
-            </div>
-          )}
-
-          <div>
-            <label className="block text-[11px] text-zinc-500 mb-1">
-              Investigation Objective & Scope
-            </label>
-            <textarea
-              rows={3}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={template.objective || 'Document the primary focus, target suspects, and research bounds...'}
-              className="t-input !h-auto py-1.5 resize-none leading-relaxed"
-            />
-          </div>
-
-          <div className="flex justify-end space-x-2 pt-2 border-t border-obsidian-border">
-            <button
-              type="button"
-              onClick={onClose}
-              className="t-btn"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={!name.trim()}
-              className="t-btn t-btn-primary"
-            >
-              Create Project
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+        <div>
+          <label htmlFor="new-project-scope" className="block text-[11px] text-zinc-500 mb-1">
+            Objective &amp; scope
+          </label>
+          <textarea
+            id="new-project-scope"
+            rows={3}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder={template.objective || 'Document the primary focus, target leads, and research bounds…'}
+            className="t-input !h-auto py-1.5 resize-none leading-relaxed"
+          />
+        </div>
+      </form>
+    </Dialog>
   );
 };

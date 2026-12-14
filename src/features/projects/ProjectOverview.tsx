@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { showInFileManager } from '@/utils/fileManager';
 import { Project, ProjectData, RELATIONSHIP_STATUSES, ENTITY_TYPES } from '@/types';
 import { getEntityTypeColor } from '@/components/common/EntityIcon';
 import { StatusGlyph } from '@/components/common/StatusBadge';
@@ -158,7 +159,7 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
               actions: [
                 { label: 'Export case as .zip', icon: <Download className="w-3.5 h-3.5" />, onSelect: onExportZip },
                 ...(onExportGraph ? [{ label: 'Export graph (GraphML, STIX)…', icon: <Share className="w-3.5 h-3.5" />, onSelect: onExportGraph }] : []),
-                ...(onOpenInExplorer ? [{ label: 'Reveal case folder', icon: <FolderOpen className="w-3.5 h-3.5" />, onSelect: onOpenInExplorer }] : []),
+                ...(onOpenInExplorer ? [{ label: window.electronAPI ? showInFileManager() : 'Download case files', icon: <FolderOpen className="w-3.5 h-3.5" />, onSelect: onOpenInExplorer }] : []),
               ],
             },
             {

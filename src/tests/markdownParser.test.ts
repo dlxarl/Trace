@@ -73,4 +73,13 @@ updated_at: '2026-01-01T00:00:00.000Z'
     const entity = parseEntityFile(raw, 'fallback');
     expect(entity.markdownBody.trim()).toBe('# Body');
   });
+
+  it('gives note text back exactly as it was written, however often it is saved', () => {
+    const note = { id: 'n1', type: 'note' as const, title: 'N', tags: [], created_at: '', updated_at: '', markdownBody: '' };
+    for (const body of ['', 'one line', 'ends with a break\n', '\n\nstarts lower', '  - indented\n\n\n']) {
+      let current = { ...note, markdownBody: body };
+      for (let i = 0; i < 3; i++) current = { ...current, markdownBody: parseNoteFile(serializeNoteFile(current), 'n1').markdownBody };
+      expect(current.markdownBody).toBe(body);
+    }
+  });
 });

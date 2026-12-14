@@ -1,9 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { Entity, ENTITY_TYPES, ProjectData, RELATIONSHIP_STATUSES, admiraltyCode } from '@/types';
+import { Entity, ENTITY_TYPES, ProjectData, Relationship, RelationshipStatus, RELATIONSHIP_STATUSES, admiraltyCode } from '@/types';
 import { getEntityTypeColor, getEntityTypeLabel } from '@/components/common/EntityIcon';
 import { StatusBadge, StatusGlyph } from '@/components/common/StatusBadge';
-import { getTransformsForEntity } from '@/services/transforms/registry';
-import { ChevronRight, ExternalLink, Link2, Loader2, Play, Plus } from 'lucide-react';
+import { ChevronRight, ExternalLink, GitMerge, Link2, Loader2, Play, Plus, Quote, Rows2, Rows4 } from 'lucide-react';
+import { EntityAttributes } from '@/features/inspector/EntityAttributes';
+import { InlineValue } from '@/features/inspector/InlineValue';
+import { CiteSourceItems, InspectorMenu, RunToolItems } from '@/features/inspector/InspectorMenu';
+import { runnableFor } from '@/features/inspector/runnable';
+import { Select } from '@/components/common/Select';
+import { useStoredFlag } from '@/hooks/useStoredFlag';
+import type { ToolId } from '@/services/tools/catalog';
 
 export interface QuickAction {
   label: string;
@@ -30,6 +36,12 @@ interface RightSidebarProps {
   onAddEvidence?: (relationshipId: string, sourceId: string | null) => void;
   onRunTransform?: (entity: Entity, transformId: string) => void;
   activeRunningTransformId?: string;
+  /** Saves a change made in the inspector. Without it, values are read-only. */
+  onSaveEntity?: (entity: Entity) => void;
+  onSaveRelationship?: (relationship: Relationship) => void;
+  onMergeEntity?: (entityId: string) => void;
+  /** Opens an external tool with the entity filled in. */
+  onOpenTool?: (entityId: string, toolId: ToolId) => void;
   width?: number;
   onResize?: (width: number) => void;
   onResetWidth?: () => void;
@@ -74,33 +86,12 @@ const Section: React.FC<{
   );
 };
 
-/** "+" button in a section header that opens a small menu (fixed-positioned so the scroll area never clips it). */
-const AddMenu: React.FC<{ title: string; children: (close: () => void) => React.ReactNode }> = ({ title, children }) => {
-  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
-  const close = () => setPos(null);
-  return (
-    <>
-      <button
-        type="button"
-        className="t-icon-btn !w-5 !h-5"
-        title={title}
-        onClick={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          setPos(pos ? null : { top: r.bottom + 4, right: window.innerWidth - r.right });
-        }}
-      >
-        <Plus />
-      </button>
-      {pos && (
-        <>
-          <div className="fixed inset-0 z-[79]" onMouseDown={close} />
-          <div className="t-menu fixed z-[80] w-[260px] max-h-[280px] overflow-y-auto" style={{ top: pos.top, right: pos.right }}>
-            {children(close)}
-          </div>
-        </>
-      )}
-    </>
-  );
+const plusButton = { trigger: <Plus />, className: 't-icon-btn !w-5 !h-5' };
+
+/** Confidence is a whole percentage, or empty when not estimated. */
+const confidenceProblem = (text: string) => {
+  const t = text.replace(/%$/, '').trim();
+  return t === '' || (/^\d+$/.test(t) && Number(t) <= 100) ? null : 'Enter a number from 0 to 100.';
 };
 
 const Muted: React.FC<{ children: React.ReactNode }> = ({ children }) => (
@@ -122,6 +113,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
   onAddEvidence,
   onRunTransform,
   activeRunningTransformId,
+  onSaveEntity,
+  onSaveRelationship,
+  onMergeEntity,
+  onOpenTool,
   width = 320,
   onResize,
   onResetWidth,
@@ -143,6 +138,9 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
       } catch {}
       return next;
     });
+
+  /** Compact: only what is filled in, one line per item. */
+  const [compact, toggleCompact] = useStoredFlag('trace.inspector.compact', false);
 
   const entityById = useMemo(() => {
     const m = new Map<string, Entity>();
@@ -203,7 +201,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
           >
             <div className="min-w-0 flex-1">
               <div className={`truncate ${src ? '' : 'text-rose-400'}`}>{src ? src.title : `${srcId} (missing)`}</div>
-              {src?.url && <div className="truncate font-mono text-[10px] text-zinc-600">{src.url}</div>}
+              {!compact && src?.url && <div className="truncate font-mono text-[10px] text-zinc-600">{src.url}</div>}
             </div>
             {src && admiraltyCode(src) && (
               <span className="t-kbd !text-[9.5px] shrink-0" title="Admiralty rating">
@@ -230,10 +228,20 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
       const body = (n.markdownBody || '').toLowerCase();
       return body.includes(`[[${nameLower}]]`) || body.includes(`[[${selectedEntity.id.toLowerCase()}]]`);
     });
-    const transforms = getTransformsForEntity(selectedEntity.type);
-    const attrs = Object.entries(selectedEntity.attributes || {}).filter(
-      ([, v]) => v !== null && v !== undefined && v !== ''
-    );
+    const runnable = runnableFor(selectedEntity);
+    const { transforms } = runnable;
+    const canRun = (!!onRunTransform && runnable.transforms.length > 0) || (!!onOpenTool && runnable.tools.length > 0);
+    const citeItems = (close: () => void) =>
+      onAddEvidence && (
+        <CiteSourceItems
+          projectData={projectData}
+          relationships={rels}
+          entityId={selectedEntity.id}
+          onCite={onAddEvidence}
+          onLink={() => onCreateRelationship(selectedEntity.id)}
+          close={close}
+        />
+      );
 
     body = (
       <>
@@ -253,7 +261,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
               aka {selectedEntity.aliases.join(' · ')}
             </div>
           )}
-          <div className="flex items-center gap-1 pt-1">
+          <div className="flex flex-wrap items-center gap-1 pt-1">
             <button type="button" className="t-btn" onClick={() => onOpenEntity(selectedEntity.id)}>
               <ExternalLink className="w-3 h-3" />
               Open
@@ -262,41 +270,60 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
               <Link2 className="w-3 h-3" />
               Link…
             </button>
+            {onAddEvidence && (
+              <InspectorMenu title="Cite a source on one of this entity’s relationships" trigger={<><Quote className="w-3 h-3" />Cite…</>}>
+                {citeItems}
+              </InspectorMenu>
+            )}
+            {canRun && (
+              <InspectorMenu title="Run a transform or an external tool on this entity" trigger={<><Play className="w-3 h-3" />Run…</>}>
+                {(close) => (
+                  <RunToolItems entity={selectedEntity} runningTransformId={activeRunningTransformId} onRunTransform={onRunTransform} onOpenTool={onOpenTool} close={close} />
+                )}
+              </InspectorMenu>
+            )}
+            {onMergeEntity && (
+              <button type="button" className="t-btn" title="Merge duplicates into this entity" onClick={() => onMergeEntity(selectedEntity.id)}>
+                <GitMerge className="w-3 h-3" />
+                Merge…
+              </button>
+            )}
           </div>
         </div>
 
         <Section id="props" title="Properties" collapsed={collapsed} onToggle={toggleSection}>
           <dl className="t-kv px-3">
-            <dt>ID</dt>
-            <dd className="font-mono text-[11px]">{selectedEntity.id}</dd>
+            {!compact && (
+              <>
+                <dt>ID</dt>
+                <dd className="font-mono text-[11px]">{selectedEntity.id}</dd>
+              </>
+            )}
             <dt>Connections</dt>
             <dd className="font-mono text-[11px] tabular-nums">
               {rels.length} <span className="text-zinc-600">({inbound} in · {rels.length - inbound} out)</span>
             </dd>
-            {attrs.map(([k, v]) => (
-              <React.Fragment key={k}>
-                <dt title={k}>{k}</dt>
-                <dd title={String(typeof v === 'object' ? JSON.stringify(v) : v)}>
-                  {typeof v === 'object' ? JSON.stringify(v) : String(v)}
-                </dd>
-              </React.Fragment>
-            ))}
+            <EntityAttributes key={selectedEntity.id} entity={selectedEntity} hideEmpty={compact} onSave={onSaveEntity} />
             {selectedEntity.tags.length > 0 && (
               <>
                 <dt>Tags</dt>
                 <dd className="!whitespace-normal">
                   {selectedEntity.tags.map((t) => (
-                    <span key={t} className="font-mono text-[11px] text-zinc-400 mr-1.5">
+                    <span key={t} className="inline-block max-w-full truncate align-bottom font-mono text-[11px] text-zinc-400 mr-1.5">
                       #{t}
                     </span>
                   ))}
                 </dd>
               </>
             )}
-            <dt>Created</dt>
-            <dd className="font-mono text-[11px] text-zinc-400">{fmtDate(selectedEntity.created_at)}</dd>
-            <dt>Updated</dt>
-            <dd className="font-mono text-[11px] text-zinc-400">{fmtDate(selectedEntity.updated_at)}</dd>
+            {!compact && (
+              <>
+                <dt>Created</dt>
+                <dd className="font-mono text-[11px] text-zinc-400">{fmtDate(selectedEntity.created_at)}</dd>
+                <dt>Updated</dt>
+                <dd className="font-mono text-[11px] text-zinc-400">{fmtDate(selectedEntity.updated_at)}</dd>
+              </>
+            )}
           </dl>
         </Section>
 
@@ -341,88 +368,56 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
           })}
         </Section>
 
-        <Section
-          id="evidence"
-          title="Evidence"
-          count={evidenceIds.length}
-          collapsed={collapsed}
-          onToggle={toggleSection}
-          right={
-            onAddEvidence && (
-              <AddMenu title="Add a source to one of this entity’s relationships">
-                {(close) => (
-                  <>
-                    <div className="px-2.5 py-1 t-label">Cite a new source on…</div>
-                    {rels.length === 0 && (
-                      <button
-                        type="button"
-                        className="t-menu-item"
-                        onClick={() => {
-                          close();
-                          onCreateRelationship(selectedEntity.id);
-                        }}
-                      >
-                        <Link2 />
-                        <span>No relationships yet — link this entity…</span>
-                      </button>
-                    )}
-                    {rels.map((r) => {
-                      const outgoing = r.source_entity === selectedEntity.id;
-                      const other = projectData.entities.find((e) => e.id === (outgoing ? r.target_entity : r.source_entity));
-                      return (
-                        <button
-                          key={r.id}
-                          type="button"
-                          className="t-menu-item"
-                          onClick={() => {
-                            close();
-                            onAddEvidence(r.id, null);
-                          }}
-                        >
-                          <span className="font-mono text-zinc-600 w-3 shrink-0">{outgoing ? '→' : '←'}</span>
-                          <span className="truncate flex-1">{other?.name || (outgoing ? r.target_entity : r.source_entity)}</span>
-                          <span className="font-mono text-[10px] text-zinc-500 shrink-0 max-w-[80px] truncate">{r.type}</span>
-                        </button>
-                      );
-                    })}
-                  </>
-                )}
-              </AddMenu>
-            )
-          }
-        >
-          {evidenceIds.length === 0 ? <Muted>No sources cited on this entity’s relationships.</Muted> : <SourceRows ids={evidenceIds} />}
-        </Section>
+        {(!compact || evidenceIds.length > 0) && (
+          <Section
+            id="evidence"
+            title="Evidence"
+            count={evidenceIds.length}
+            collapsed={collapsed}
+            onToggle={toggleSection}
+            right={
+              onAddEvidence && (
+                <InspectorMenu title="Cite a source on one of this entity’s relationships" {...plusButton}>
+                  {citeItems}
+                </InspectorMenu>
+              )
+            }
+          >
+            {evidenceIds.length === 0 ? <Muted>No sources cited on this entity’s relationships.</Muted> : <SourceRows ids={evidenceIds} />}
+          </Section>
+        )}
 
-        <Section
-          id="notes"
-          title="Notes"
-          count={notes.length}
-          collapsed={collapsed}
-          onToggle={toggleSection}
-          right={
-            onAddNoteForEntity && (
-              <button type="button" className="t-icon-btn !w-5 !h-5" title="New note about this entity" onClick={() => onAddNoteForEntity(selectedEntity.id)}>
-                <Plus />
-              </button>
-            )
-          }
-        >
-          {notes.length === 0 ? (
-            <Muted>
-              No notes mention <span className="font-mono">[[{selectedEntity.name}]]</span>.
-            </Muted>
-          ) : (
-            notes.map((n) => (
-              <div key={n.id} className="t-row !pl-3" title={n.title} onClick={() => onOpenNote?.(n.id)}>
-                <span className="truncate flex-1">{n.title}</span>
-                <span className="font-mono text-[10px] text-zinc-600">{(n.updated_at || '').slice(0, 10)}</span>
-              </div>
-            ))
-          )}
-        </Section>
+        {(!compact || notes.length > 0) && (
+          <Section
+            id="notes"
+            title="Notes"
+            count={notes.length}
+            collapsed={collapsed}
+            onToggle={toggleSection}
+            right={
+              onAddNoteForEntity && (
+                <button type="button" className="t-icon-btn !w-5 !h-5" title="New note about this entity" onClick={() => onAddNoteForEntity(selectedEntity.id)}>
+                  <Plus />
+                </button>
+              )
+            }
+          >
+            {notes.length === 0 ? (
+              <Muted>
+                No notes mention <span className="font-mono">[[{selectedEntity.name}]]</span>.
+              </Muted>
+            ) : (
+              notes.map((n) => (
+                <div key={n.id} className="t-row !pl-3" title={n.title} onClick={() => onOpenNote?.(n.id)}>
+                  <span className="truncate flex-1">{n.title}</span>
+                  <span className="font-mono text-[10px] text-zinc-600">{(n.updated_at || '').slice(0, 10)}</span>
+                </div>
+              ))
+            )}
+          </Section>
+        )}
 
-        {transforms.length > 0 && (
+        {!compact && transforms.length > 0 && (
           <Section id="transforms" title="Transforms" count={transforms.length} collapsed={collapsed} onToggle={toggleSection}>
             {transforms.map((t) => {
               const running = activeRunningTransformId === t.id;
@@ -453,6 +448,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
       </>
     );
   } else if (selectedRel) {
+    const citeItems = (close: () => void) =>
+      onAddEvidence && <CiteSourceItems projectData={projectData} relationships={[selectedRel]} onCite={onAddEvidence} close={close} />;
     body = (
       <>
         <div className="px-3 pt-2.5 pb-2.5 space-y-1.5">
@@ -466,28 +463,73 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
             <div className="font-mono text-[10px] text-zinc-600 pl-[2px]">{selectedRel.directed ? '↓' : '↕'}</div>
             <EntityLink id={selectedRel.target_entity} />
           </div>
-          <div className="pt-1">
+          <div className="flex flex-wrap items-center gap-1 pt-1">
             <button type="button" className="t-btn" onClick={() => onOpenRelationship(selectedRel.id)}>
               <ExternalLink className="w-3 h-3" />
               Open
             </button>
+            {onAddEvidence && (
+              <InspectorMenu title="Cite a source on this relationship" trigger={<><Quote className="w-3 h-3" />Cite…</>}>
+                {citeItems}
+              </InspectorMenu>
+            )}
           </div>
         </div>
 
         <Section id="rel-props" title="Properties" collapsed={collapsed} onToggle={toggleSection}>
           <dl className="t-kv px-3">
-            <dt>ID</dt>
-            <dd className="font-mono text-[11px]">{selectedRel.id}</dd>
+            {!compact && (
+              <>
+                <dt>ID</dt>
+                <dd className="font-mono text-[11px]">{selectedRel.id}</dd>
+              </>
+            )}
             <dt>Status</dt>
-            <dd>{RELATIONSHIP_STATUSES.find((s) => s.status === selectedRel.status)?.label}</dd>
+            <dd>
+              {onSaveRelationship ? (
+                <Select
+                  value={selectedRel.status}
+                  onChange={(e) => onSaveRelationship({ ...selectedRel, status: e.target.value as RelationshipStatus })}
+                  className="w-full rounded-[2px] -mx-1 px-1 cursor-pointer border border-transparent hover:bg-[var(--t-hover)]"
+                  aria-label="Status"
+                >
+                  {RELATIONSHIP_STATUSES.map((s) => (
+                    <option key={s.status} value={s.status}>
+                      {s.label}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                RELATIONSHIP_STATUSES.find((s) => s.status === selectedRel.status)?.label
+              )}
+            </dd>
             <dt>Confidence</dt>
             <dd className="font-mono text-[11px] tabular-nums">
-              {selectedRel.confidence != null ? `${selectedRel.confidence}%` : '—'}
+              {onSaveRelationship ? (
+                <InlineValue
+                  key={selectedRel.id}
+                  label="confidence"
+                  value={selectedRel.confidence != null ? `${selectedRel.confidence}%` : ''}
+                  validate={confidenceProblem}
+                  onSave={(t) => {
+                    const n = t.replace(/%$/, '').trim();
+                    onSaveRelationship({ ...selectedRel, confidence: n === '' ? null : Number(n) });
+                  }}
+                />
+              ) : selectedRel.confidence != null ? (
+                `${selectedRel.confidence}%`
+              ) : (
+                '—'
+              )}
             </dd>
             <dt>Direction</dt>
             <dd>{selectedRel.directed ? 'Directed' : 'Undirected'}</dd>
-            <dt>Created</dt>
-            <dd className="font-mono text-[11px] text-zinc-400">{fmtDate(selectedRel.created_at)}</dd>
+            {!compact && (
+              <>
+                <dt>Created</dt>
+                <dd className="font-mono text-[11px] text-zinc-400">{fmtDate(selectedRel.created_at)}</dd>
+              </>
+            )}
           </dl>
         </Section>
 
@@ -499,42 +541,9 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
           onToggle={toggleSection}
           right={
             onAddEvidence && (
-              <AddMenu title="Cite a source on this relationship">
-                {(close) => {
-                  const uncited = projectData.sources.filter((src) => !selectedRel.evidence.includes(src.id));
-                  return (
-                    <>
-                      <button
-                        type="button"
-                        className="t-menu-item"
-                        onClick={() => {
-                          close();
-                          onAddEvidence(selectedRel.id, null);
-                        }}
-                      >
-                        <Plus />
-                        <span>New source…</span>
-                      </button>
-                      {uncited.length > 0 && <div className="t-menu-sep" />}
-                      {uncited.length > 0 && <div className="px-2.5 py-1 t-label">Cite existing</div>}
-                      {uncited.slice(0, 20).map((src) => (
-                        <button
-                          key={src.id}
-                          type="button"
-                          className="t-menu-item"
-                          onClick={() => {
-                            close();
-                            onAddEvidence(selectedRel.id, src.id);
-                          }}
-                        >
-                          <span className="truncate flex-1">{src.title}</span>
-                          <span className="font-mono text-[10px] text-zinc-500 shrink-0">{src.source_type}</span>
-                        </button>
-                      ))}
-                    </>
-                  );
-                }}
-              </AddMenu>
+              <InspectorMenu title="Cite a source on this relationship" {...plusButton}>
+                {citeItems}
+              </InspectorMenu>
             )
           }
         >
@@ -624,6 +633,17 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
           {selectedEntity ? 'Entity' : selectedRel ? 'Relationship' : 'Case'}
           {selectedEntity || selectedRel ? '' : ' summary'}
         </span>
+        {(selectedEntity || selectedRel) && (
+          <button
+            type="button"
+            className="t-icon-btn"
+            onClick={toggleCompact}
+            aria-pressed={compact}
+            title={compact ? 'Show all details' : 'Compact view: only what is filled in'}
+          >
+            {compact ? <Rows2 /> : <Rows4 />}
+          </button>
+        )}
       </div>
       <div className="flex-1 overflow-y-auto">{body}</div>
     </aside>

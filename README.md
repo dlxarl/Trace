@@ -52,13 +52,13 @@ A four-step welcome tour runs on first launch (<kbd>⌘K</kbd> → *tour* to rep
 - Multi-select, shortest path, collapse leaf entities, size by connections, filter by entity type and verification status, **As of date** (show the graph as it was on a day; undated links stay), find-in-graph.
 - **Connect mode** (hold <kbd>C</kbd> or <kbd>⌥</kbd>, drag between nodes), entity palette (drag a type onto the canvas), `[[Entity]]` mentions in notes drawn as dotted links.
 
-**Records** — every entity as a sortable table or as cards. Filter by name, alias, tag, type and link state (no links, links without a source); columns show link count, links without a source and the best Admiralty rating behind the entity's links. Select rows to add or remove a tag, merge, or delete.
+**Records** — every entity as a sortable table or as cards. Filter by name, alias, tag, attribute, type and link state (no links, links without a source); group by entity type or tag; pick visible built-in and custom attribute columns; save named views per case; and export visible or selected rows to **CSV** or **XLSX**. Select rows to add or remove a tag, run an OSINT tool in batch, merge, or delete.
 
-**Timeline** — relationships can have *From* / *Until* dates (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`; empty end = ongoing). The Timeline draws them as bars coloured by verification status, with source dates as markers and a per-entity filter.
+**Timeline** — relationships can have *From* / *Until* dates (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`; empty end = ongoing). The Timeline draws them on a zoomable axis (`100%`–`1600%`, adaptive year/month/day ticks) coloured by verification status, with source dates as markers, filters for status, tag, entity and date range, and one-click period bar jumps into the **Graph “As of”** that date.
 
 **Merge duplicates** — **Merge…** (entity editor, or Records) combines records of the same person, company or asset: names become aliases, relationships move to the entity you keep, duplicate relationships fold together with all their evidence and the stronger status, `[[links]]` in notes follow, conflicting attribute values are kept in the entity's notes, and the merge is recorded in `merged_from`. The dialog previews every change and suggests likely duplicates; on desktop a named version is saved first.
 
-**Search** — local SQLite FTS5 over names, aliases, attributes, tags, relationships and Markdown bodies, with filters for entities, links, sources and notes, entity type and link status, and **saved searches** per case.
+**Search** — local SQLite search over names, aliases, attributes, tags, relationships, Markdown bodies, preserved page captures (`page.mhtml` / `page.txt`) and offline **OCR** text, with inline `type:`, `tag:` and `status:` operators, match highlighting, kind/type/status filters, and **saved searches** per case.
 
 **Scratchpad** — a floating pad for quick captures. It is stored *inside the case* as the note “scratchpad”, so history, backups and encryption cover it. **Find entities** sends its text to the normal import review.
 
@@ -66,7 +66,7 @@ A four-step welcome tour runs on first launch (<kbd>⌘K</kbd> → *tour* to rep
 
 ### Collecting data
 
-**Tools marketplace** — install and run well-known OSINT tools from the **Tools** tab: **Sherlock** and **Maigret** (usernames), **Holehe** and **Ignorant** (which services know an email or phone), **DNSRecon** (DNS) and **dnstwist** (look-alike domains). Each is installed from PyPI into its own isolated Python environment inside TRACE's data folder (system Python 3.9+, or a checksum-verified portable Python). Pick an entity, press **Run**, watch the live output, then **Review & add to case**. See [docs/TOOLS.md](docs/TOOLS.md).
+**Tools marketplace** — install and run well-known OSINT collectors from the **Tools** tab: **Sherlock**, **Maigret** and **Social Analyzer** (usernames), **Holehe** and **Ignorant** (which services know an email or phone), **whoisit** (domain and IP RDAP), **DNSRecon** (DNS), **dnstwist** (look-alike domains), **waymore** (Wayback/URLScan archived URLs), and **ExifTool** (offline file metadata via your system binary). PyPI tools are installed into isolated Python environments inside TRACE's data folder (system Python 3.9+, or a checksum-verified portable Python). Run on a single entity or as a batch across selected entities, inspect per-case run history, re-run, and **Review & add to case**. See [docs/TOOLS.md](docs/TOOLS.md).
 
 **Import data** — SpiderFoot CSV, CSV with type/value columns, plain indicator lists and the canonical TRACE JSON. Every entity is reviewed first: likely duplicates are flagged and linked instead of overwritten; imported records are tagged `imported`, keep the tool's original record and timestamps, and cite an import source; imported relationships start as *Candidate*. See [docs/IMPORT.md](docs/IMPORT.md).
 
@@ -99,9 +99,9 @@ Preserved evidence travels with a case `.zip` and is restored on import in the d
 
 See [docs/SAFETY.md](docs/SAFETY.md) for exactly what each of these does and does not cover.
 
-### AI agents (MCP, read-only)
+### AI agents (MCP)
 
-A local [Model Context Protocol](https://modelcontextprotocol.io) server ships inside the app and lets AI agents explore your cases as graphs: list cases, search entities, read entity and relationship details, walk neighbourhoods, follow evidence and find paths. It is **read-only** and **off by default** (**Tools → MCP server**, which shows the ready-to-paste client configuration). Locked cases are not readable. See [docs/MCP.md](docs/MCP.md).
+A local [Model Context Protocol](https://modelcontextprotocol.io) server ships inside the app and lets AI agents explore your cases as graphs: list cases, search entities, read entity and relationship details, walk neighbourhoods, follow evidence and find paths. It is **off by default** (**Tools → MCP server**, which shows the ready-to-paste client configuration). A separate **Allow write** switch (also off by default) lets agents call `propose_entity`, `propose_relationship`, `propose_note` and `attach_source`: proposals go into **Tools → AI proposals** as `Candidate` items tagged `mcp`, save a **History** version before being applied, and never overwrite case files directly. Locked cases refuse both reads and proposals, and all MCP write calls are audited. See [docs/MCP.md](docs/MCP.md).
 
 ---
 
@@ -132,11 +132,22 @@ Cases are exported to a `.zip` and imported from a `.zip`, a case folder, or a `
 
 ## Download
 
-Get the latest build from [**GitHub Releases**](https://github.com/dlxarl/Trace/releases): macOS (Apple Silicon and Intel), Windows x64 and Linux x64. The current version is `0.3.0-alpha.1`.
+Get the latest build from [**GitHub Releases**](https://github.com/dlxarl/Trace/releases): macOS (Apple Silicon and Intel), Windows x64 and Linux x64. The current version is `0.4.0-alpha.1`.
 
 **Settings → About & updates → Check for Updates** compares your version with the newest GitHub release (alpha pre-releases included) and shows its notes. Nothing is downloaded or installed automatically. The installed version's release notes are shown under **Changelog** (cached, so they work offline), and a **What's new** dialog appears once after an update. Builds without a published release show no changelog.
 
 Builds are not code-signed (macOS uses an ad-hoc signature), so your OS will warn on first launch. On macOS, right-click the app and choose Open; the first time you save an API key, macOS may ask for Keychain access: choose Allow.
+
+### Nix
+
+Linux and macOS users with [Nix](https://nixos.org) can run or install Trace from the flake:
+
+```bash
+nix run github:dlxarl/Trace
+nix profile install github:dlxarl/Trace
+```
+
+The flake also provides `trace-mcp` (the MCP server), an overlay for NixOS / nix-darwin / home-manager and a dev shell (`nix develop`). See [docs/NIX.md](docs/NIX.md).
 
 ## Development
 
@@ -170,7 +181,17 @@ Output goes to `release/`.
 | `npm run package:all` | All of the above |
 | `npm run package:dir` | Unpacked macOS `.app` for quick testing |
 
-Intel artifacts are named `…-x86_64.*` (`build/renameArtifacts.cjs` renames electron-builder's `x64`), e.g. `Trace-0.3.0-alpha.1-mac-x86_64.dmg`. The MCP server is bundled automatically.
+Intel artifacts are named `…-x86_64.*` (`build/renameArtifacts.cjs` renames electron-builder's `x64`), e.g. `Trace-0.4.0-alpha.1-mac-x86_64.dmg`. The MCP server is bundled automatically.
+
+### Releasing
+
+Pushing a version tag builds all three systems on GitHub's runners ([`.github/workflows/release.yml`](.github/workflows/release.yml)) and creates a **draft** release with the files and `SHA256SUMS.txt`:
+
+1. Set the version: `npm version 0.4.0-beta.1 --no-git-tag-version`, update it in this README, commit and push.
+2. Tag that commit: `git tag v0.4.0-beta.1 && git push origin v0.4.0-beta.1`. The tag must match `package.json`, otherwise the run stops.
+3. When the run is done, open the draft in GitHub Releases, write the notes (the app shows them in **Changelog** and **What's new**) and publish it.
+
+Versions with a suffix (`-alpha.1`, `-beta.1`) are marked as pre-releases. Pull requests that change packaging files run the same builds without creating a release.
 
 Every build gets a **Build ID** `YYYYMMDDHHMMSS-<12-char git commit>` (UTC time and commit; `unknown` without git), generated at compile time by `build/buildId.ts` and shown in the desktop app. It identifies a build; it is not a checksum of the binary.
 
@@ -210,12 +231,12 @@ src/
 │   ├── graph/             Graph view, force layout, theme, "as of" filter, palette, transform console
 │   ├── records/           Records table and cards, filters, bulk actions
 │   ├── timeline/          Timeline view and model
-│   ├── tools/             Tools view: marketplace, runner, MCP switch
+│   ├── tools/             Tools view: marketplace, runner, AI proposals review, MCP switches
 │   ├── search/            Full-text search, filters, saved searches
 │   ├── projects/          Case brief
 │   └── entities/ relationships/ sources/ notes/   Editors
 ├── core/                  Read-only investigation queries and sandboxed workspace reader
-├── mcp/                   Read-only MCP server (stdio JSON-RPC) and tool definitions
+├── mcp/                   Local MCP server (stdio JSON-RPC), read/proposal tools and proposal store
 ├── services/
 │   ├── storage/           Electron (disk) and browser adapters
 │   ├── import/ extract/   Import adapters and review plan; indicator extraction from text
@@ -238,10 +259,10 @@ docs/                      TOOLS, IMPORT, EVIDENCE, MCP, SAFETY
 ## Security and privacy
 
 - Data stays on your filesystem as readable Markdown, unless you lock a case.
-- No telemetry, analytics or cloud services. The app only makes network requests you trigger: transforms, the API console, page capture, Wayback lookups, installing and running tools, and Check for Updates (the public GitHub Releases API).
+- No telemetry, analytics or cloud services. The app only makes network requests you trigger: transforms, the API console, page capture, Wayback lookups, installing, updating and running tools, and Check for Updates (the public GitHub Releases API).
 - Tools run only when you press Run, from catalog-defined commands (no shell, validated input, isolated Python environments, hard timeout). They contact third-party sites from your computer, or through your proxy if one is set.
 - Locking, history, backups, proxy routing and API keys are described, including their limits, in [docs/SAFETY.md](docs/SAFETY.md). Routing hides your IP address from the sites you contact; it does not make you anonymous by itself.
-- The MCP server is off until you enable it. It reads only `projects/`, validates every id, refuses symlinks that point outside, and has no write operations.
+- The MCP server is off until you enable it. It reads only `projects/`, validates every id, refuses symlinks and locked cases, and keeps **Allow write** off by default; when enabled, write calls only queue `Candidate` proposals tagged `mcp` (with an audit log) for human review.
 - Everything else works fully offline.
 
 ## License

@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FileUp, AlertTriangle } from 'lucide-react';
+import { FileUp } from 'lucide-react';
 import { Dialog } from '@/components/common/Dialog';
-import { EntityIcon, getEntityTypeColor, getEntityTypeLabel } from '@/components/common/EntityIcon';
 import type { ProjectData } from '@/types';
 import { IMPORT_ADAPTERS, detectAdapter } from '@/services/import/adapters';
 import type { ImportBatch } from '@/services/import/types';
-import { buildImportRecords, planImport, type EntityDecision, type ImportPlan, type ImportRecords } from '@/services/import/plan';
+import { buildImportRecords, planImport, type ImportPlan, type ImportRecords } from '@/services/import/plan';
+import { importChanges } from '@/services/import/review';
+import { ImportReview } from './ImportReview';
 import { Select } from '@/components/common/Select';
 
 interface ImportDataModalProps {
@@ -80,22 +81,7 @@ export const ImportDataModal: React.FC<ImportDataModalProps> = ({ isOpen, onClos
     runAdapter(f.name, text, adapter.id);
   };
 
-  const setDecision = (idx: number, decision: EntityDecision) => {
-    if (!plan) return;
-    setPlan({ ...plan, entities: plan.entities.map((p, i) => (i === idx ? { ...p, decision } : p)) });
-  };
-
-  const stats = useMemo(() => {
-    if (!plan) return null;
-    return {
-      create: plan.entities.filter((p) => p.decision === 'create').length,
-      link: plan.entities.filter((p) => p.decision === 'link-existing').length,
-      skip: plan.entities.filter((p) => p.decision === 'skip').length,
-      dups: plan.entities.filter((p) => p.duplicateOf).length,
-      rels: plan.relationships.filter((r) => r.decision === 'create').length,
-      relDups: plan.relationships.filter((r) => r.duplicateOf).length,
-    };
-  }, [plan]);
+  const changes = useMemo(() => (plan ? importChanges(plan) : null), [plan]);
 
   const commit = async () => {
     if (!plan || !projectData || busy) return;
@@ -105,8 +91,9 @@ export const ImportDataModal: React.FC<ImportDataModalProps> = ({ isOpen, onClos
         ...projectData.entities.map((e) => e.id),
         ...projectData.relationships.map((r) => r.id),
         ...projectData.sources.map((s) => s.id),
+        ...projectData.notes.map((n) => n.id),
       ]);
-      await onCommit(buildImportRecords(plan, { existingIds }));
+      await onCommit(buildImportRecords(plan, { existingIds, project: projectData }));
       close();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -114,24 +101,30 @@ export const ImportDataModal: React.FC<ImportDataModalProps> = ({ isOpen, onClos
     }
   };
 
+  const hasChanges = Boolean(
+    changes && (changes.created > 0 || changes.links.length > 0 || changes.notes > 0 || changes.sources > 0),
+  );
+
   return (
     <Dialog
       isOpen={isOpen}
       onClose={close}
       title={initialBatch ? `Review ${initialBatch.tool} results` : 'Import tool output'}
       subtitle={initialBatch ? initialBatch.fileName : file ? file.name : 'Review before adding to the case'}
-      width={760}
+      width={980}
       footer={
         <>
-          {stats && (
-            <span className="mr-auto text-[11px] text-zinc-500">
-              {stats.create} new · {stats.link} linked to existing · {stats.skip} skipped · {stats.rels} relationships
+          {changes && (
+            <span className="mr-auto text-[11.5px] text-zinc-400 tabular-nums">
+              {changes.created} new · {changes.linked} already in the case · {changes.skipped} skipped · {changes.links.length} new links
+              {changes.notes > 0 ? ` · ${changes.notes} notes` : ''}
+              {changes.sources > 0 ? ` · ${changes.sources} sources` : ''}
             </span>
           )}
           <button type="button" className="t-btn" onClick={close}>
             Cancel
           </button>
-          <button type="button" className="t-btn t-btn-primary" disabled={!plan || busy || (stats?.create === 0 && stats?.rels === 0)} onClick={commit}>
+          <button type="button" className="t-btn t-btn-primary" disabled={!hasChanges || busy} onClick={commit}>
             {busy ? 'Importing…' : 'Import into case'}
           </button>
         </>
@@ -169,55 +162,7 @@ export const ImportDataModal: React.FC<ImportDataModalProps> = ({ isOpen, onClos
         <div className="mx-3 my-2 px-2.5 py-2 rounded-[3px] border border-rose-500/30 bg-rose-950/20 text-rose-300 text-[11.5px]">{error}</div>
       )}
 
-      {plan && stats && (
-        <div className="text-[11.5px]">
-          <div className="px-3 py-2 text-zinc-400 border-b border-[var(--t-border-subtle)] space-y-0.5">
-            <div>
-              Tool <span className="text-zinc-200">{plan.batch.tool}</span> · {plan.batch.entities.length} entities, {plan.batch.relationships.length} relationships.
-              Imported records are tagged <span className="font-mono text-zinc-300">imported</span>, keep their original data and are linked to one import source.
-              New relationships start as <span className="text-zinc-300">Candidate</span>.
-            </div>
-            {stats.dups > 0 && <div className="text-amber-400/90">{stats.dups} possible duplicate(s) of existing entities — existing records are never overwritten.</div>}
-            {stats.relDups > 0 && <div className="text-zinc-500">{stats.relDups} relationship(s) already exist and will be skipped.</div>}
-            {plan.batch.unmapped.length > 0 && (
-              <div className="flex items-center gap-1 text-zinc-500">
-                <AlertTriangle className="w-3 h-3 text-amber-400/80" />
-                {plan.batch.unmapped.length} record(s) could not be mapped; they are preserved in the import source.
-              </div>
-            )}
-            {plan.batch.warnings.map((w, i) => (
-              <div key={i} className="text-zinc-500">{w}</div>
-            ))}
-          </div>
-
-          <div className="max-h-[42vh] overflow-y-auto">
-            {plan.entities.length === 0 && <div className="px-3 py-3 text-zinc-500">No entities could be mapped from this file.</div>}
-            {plan.entities.map((p, i) => (
-              <div key={p.item.key + i} className="flex items-center gap-2 px-3 h-[28px] border-b border-[var(--t-border-subtle)] hover:bg-[var(--t-hover)]">
-                <span style={{ color: getEntityTypeColor(p.item.type) }} className="shrink-0">
-                  <EntityIcon type={p.item.type} className="w-3.5 h-3.5" />
-                </span>
-                <span className="w-[92px] shrink-0 text-zinc-500 truncate">{getEntityTypeLabel(p.item.type)}</span>
-                <span className="flex-1 min-w-0 truncate text-zinc-200" title={p.item.name}>{p.item.name}</span>
-                {p.duplicateOf && (
-                  <span className="shrink-0 max-w-[200px] truncate text-amber-400/90" title={`Matches existing "${p.duplicateOf.name}" by ${p.duplicateOf.matchedOn}`}>
-                    ≈ {p.duplicateOf.name}
-                  </span>
-                )}
-                <Select
-                  value={p.decision}
-                  onChange={(e) => setDecision(i, e.target.value as EntityDecision)}
-                  className="t-input !h-[22px] !py-0 !w-[132px] shrink-0"
-                >
-                  <option value="create">Create new</option>
-                  {p.duplicateOf && <option value="link-existing">Use existing</option>}
-                  <option value="skip">Skip</option>
-                </Select>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {plan && changes && projectData && <ImportReview plan={plan} changes={changes} projectData={projectData} onChange={setPlan} />}
     </Dialog>
   );
 };

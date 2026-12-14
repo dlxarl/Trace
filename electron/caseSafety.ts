@@ -30,6 +30,8 @@ export interface SafetyDeps {
   /** Validated case folder for an id (throws on a bad id). */
   getCaseDir: (id: string) => string;
   getSettings: () => BackupSettings;
+  /** Downloads files that a cloud service keeps online only, before they are read. */
+  makeLocal?: (dir: string, skip?: (rel: string) => boolean) => Promise<void>;
   /** Idle time after the last edit before a history snapshot (ms). */
   idleMs?: number;
 }
@@ -53,23 +55,40 @@ export function createCaseSafety(deps: SafetyDeps) {
     return hist.takeSnapshot(historyDir(id), deps.getCaseDir(id), { reason, label, force });
   }
 
+  /** The case's records and its history, without the (possibly large) evidence files, which snapshots do not hold. */
+  async function makeCaseLocal(id: string) {
+    await deps.makeLocal?.(deps.getCaseDir(id), (rel) => rel === 'evidence');
+    await deps.makeLocal?.(historyDir(id));
+  }
+
+  /** Like snapshotNow, but waits in the background for files that are still online. */
+  async function snapshotLocal(...args: Parameters<typeof snapshotNow>) {
+    await makeCaseLocal(args[0]);
+    return snapshotNow(...args);
+  }
+
   /** Call after every write to a case. */
   function touch(id: string) {
     changedSinceBackup.add(id);
     const old = idleTimers.get(id);
     if (old) clearTimeout(old);
     const t = setTimeout(() => {
-      try {
-        snapshotNow(id);
-      } catch (e) {
-        console.error('History snapshot failed:', e);
+      if (!deps.makeLocal) {
+        try {
+          snapshotNow(id);
+        } catch (e) {
+          console.error('History snapshot failed:', e);
+        }
+        return;
       }
+      snapshotLocal(id).catch((e) => console.error('History snapshot failed:', e));
     }, idleMs);
     t.unref?.();
     idleTimers.set(id, t);
   }
 
   async function backupNow(id: string, reason: bk.BackupReason = 'manual') {
+    await deps.makeLocal?.(deps.getCaseDir(id));
     const r = await bk.createBackup(backupDir(id), deps.getCaseDir(id), reason);
     lastBackupAt.set(id, Date.now());
     if (reason === 'auto') bk.pruneAutoBackups(backupDir(id), deps.getSettings().keep);
@@ -125,7 +144,7 @@ export function createCaseSafety(deps: SafetyDeps) {
     }
   }
 
-  return { historyDir, backupDir, touch, snapshotNow, backupNow, tick, start, stop, flush, forget, exists };
+  return { historyDir, backupDir, touch, snapshotNow, snapshotLocal, makeCaseLocal, backupNow, tick, start, stop, flush, forget, exists };
 }
 
 export type CaseSafety = ReturnType<typeof createCaseSafety>;

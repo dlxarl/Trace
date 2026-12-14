@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PORTABLE_PYTHON, installPortablePython, portableBuildFor, portablePythonExe, hasPortablePython } from '../../electron/python';
+import { PORTABLE_PYTHON, installPortablePython, portableBuildFor, portablePythonExe, hasPortablePython, isNixOS } from '../../electron/python';
 
 describe('portable Python', () => {
   it('has a pinned, checksummed build for every packaged platform', () => {
@@ -34,5 +34,12 @@ describe('portable Python', () => {
     const r = await installPortablePython(root, () => {}, (async () => { throw new TypeError('fetch failed'); }) as typeof fetch);
     expect(r).toEqual({ ok: false, error: 'Could not download Python — check your internet connection.' });
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('detects NixOS, where the prebuilt Python cannot start', () => {
+    const nixos = (p: string) => p === '/etc/NIXOS';
+    expect(isNixOS(nixos, 'linux')).toBe(true);
+    expect(isNixOS(() => false, 'linux')).toBe(false);
+    expect(isNixOS(nixos, 'darwin')).toBe(false);
   });
 });

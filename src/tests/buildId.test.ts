@@ -39,4 +39,16 @@ describe('build id', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('takes the commit from TRACE_BUILD_COMMIT when given (Nix builds have no .git)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-nixbuild-'));
+    const rev = '0123456789abcdef0123456789abcdef01234567';
+    try {
+      expect(gitCommit12(dir, { TRACE_BUILD_COMMIT: rev })).toBe('0123456789ab');
+      expect(gitCommit12(dir, { TRACE_BUILD_COMMIT: `${rev}-dirty` })).toBe('0123456789ab');
+      expect(gitCommit12(dir, { TRACE_BUILD_COMMIT: 'unknown' })).toBe('unknown');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

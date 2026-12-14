@@ -29,12 +29,15 @@ import {
   serializeRelationshipFile,
   serializeSourceFile,
 } from '../markdownParser';
+import { CaseReadError } from './caseReadError';
 import { sqliteIndexService } from '../sqliteIndex';
 
 declare global {
   interface Window {
     electronAPI?: {
       isDesktop: boolean;
+      /** Node's platform name: darwin, win32, linux… */
+      platform?: string;
       /** Tells the desktop shell the chosen appearance (window background, title bar, native dialogs). */
       setTheme?: (mode: 'system' | 'light' | 'dark') => Promise<'light' | 'dark'>;
       pickImport?: (mode: 'any' | 'zip' | 'folder') => Promise<
@@ -53,7 +56,10 @@ declare global {
         relationships: { id: string; raw: string }[];
         sources: { id: string; raw: string }[];
         notes: { id: string; raw: string }[];
-      } | null>;
+      } | { problem: 'cancelled' | 'incomplete'; files?: string[] } | null>;
+      cancelRead?: () => Promise<void>;
+      getCloudService?: () => Promise<string | null>;
+      onReadProgress?: (callback: (p: { projectId: string; done: number; total: number }) => void) => () => void;
       saveProject: (raw: string) => Promise<void>;
       deleteProject: (id: string, mode?: 'delete' | 'keep' | 'trash') => Promise<{ movedTo?: string } | void>;
       getStorageUsage?: () => Promise<StorageUsage>;
@@ -93,6 +99,8 @@ declare global {
         open: (projectId: string, sourceId: string, captureId: string, name?: string) => Promise<{ ok: boolean; error?: string }>;
         exportFiles: (projectId: string) => Promise<{ ok: true; files: { path: string; data: Uint8Array }[] } | { ok: false; error: string }>;
         importFiles: (projectId: string, files: { path: string; data: Uint8Array }[]) => Promise<{ ok: true; written: number; rejected: number } | { ok: false; error: string }>;
+        ocr?: (projectId: string, sourceId: string, captureId: string) => Promise<{ ok: true; text: string; engine: string } | { ok: false; error: string }>;
+        captureTexts?: (projectId: string) => Promise<Record<string, string>>;
       };
       vault?: {
         lock: (id: string, pass: string) => Promise<{ ok: true; files: number } | { ok: false; error: string }>;
@@ -112,7 +120,7 @@ declare global {
       };
       history?: {
         list: (projectId: string) => Promise<import('@/types').SnapshotInfo[]>;
-        snapshot: (projectId: string, label?: string) => Promise<import('@/types').SnapshotInfo | null>;
+        snapshot: (projectId: string, label?: string, reason?: string) => Promise<import('@/types').SnapshotInfo | null>;
         changes: (projectId: string, id: string, against: 'previous' | 'current') => Promise<import('@/types').FileChange[]>;
         file: (projectId: string, id: string, file: string) => Promise<{ snapshot: string | null; now: string | null }>;
         restore: (projectId: string, id: string) => Promise<{ restored: number; removed: number }>;
@@ -130,10 +138,13 @@ declare global {
       tools?: {
         status: () => Promise<{
           python: { found: boolean; command?: string; version?: string; managed?: boolean };
-          tools: { id: string; installed: boolean; version?: string; installedAt?: string }[];
+          tools: { id: string; installed: boolean; version?: string; installedAt?: string; system?: boolean; installHint?: string }[];
           platform: string;
         }>;
         install: (id: string) => Promise<{ ok: boolean; error?: string }>;
+        update: (id: string) => Promise<{ ok: boolean; error?: string }>;
+        /** Asks PyPI about newer versions of the installed tools. */
+        checkUpdates: () => Promise<{ updates: { id: string; version: string }[]; failed: string[] }>;
         installPython: () => Promise<{ ok: boolean; error?: string }>;
         uninstall: (id: string) => Promise<{ ok: boolean; error?: string }>;
         run: (id: string, input: string, runId: string) => Promise<
@@ -141,11 +152,17 @@ declare global {
           | { ok: false; error: string }
         >;
         cancel: (runId: string) => Promise<boolean>;
+        pickFile?: () => Promise<string | null>;
+        listRuns?: (projectId: string) => Promise<any[]>;
+        saveRun?: (projectId: string, record: any) => Promise<{ ok: boolean }>;
+        markRunAdded?: (projectId: string, runId: string) => Promise<boolean>;
+        deleteRun?: (projectId: string, runId: string) => Promise<boolean>;
         onLog: (cb: (e: { runId: string; line: string; stream: string }) => void) => () => void;
       };
       mcp?: {
         status: () => Promise<{
           enabled: boolean;
+          writeEnabled: boolean;
           available: boolean;
           command: string;
           args: string[];
@@ -154,6 +171,12 @@ declare global {
           configPath: string;
         }>;
         setEnabled: (enabled: boolean) => Promise<boolean>;
+        setWriteEnabled: (enabled: boolean) => Promise<boolean>;
+        listProposals: (projectId: string) => Promise<import('@/services/mcp/proposals').McpProposal[]>;
+        proposalCounts: () => Promise<Record<string, number>>;
+        removeProposals: (projectId: string, proposalIds: string[]) => Promise<number>;
+        clearProposals: (projectId: string) => Promise<boolean>;
+        auditLog: (opts?: { projectId?: string; limit?: number }) => Promise<import('@/services/mcp/proposals').McpAuditEntry[]>;
       };
     };
   }
@@ -195,6 +218,18 @@ export class ElectronStorageAdapter implements IStorageService {
     return {};
   }
 
+  async getCloudService(): Promise<string | null> {
+    return (await this.api.getCloudService?.()) ?? null;
+  }
+
+  async cancelRead(): Promise<void> {
+    await this.api.cancelRead?.();
+  }
+
+  onReadProgress(listener: (p: { projectId: string; done: number; total: number }) => void): () => void {
+    return this.api.onReadProgress?.(listener) ?? (() => {});
+  }
+
   async listProjects(): Promise<ProjectSummary[]> {
     return this.api.listProjects();
   }
@@ -205,6 +240,7 @@ export class ElectronStorageAdapter implements IStorageService {
 
   async getProject(id: string): Promise<ProjectData | null> {
     const rawData = await this.api.getProject(id);
+    if (rawData && 'problem' in rawData) throw new CaseReadError(rawData.problem, rawData.files);
     if (!rawData || !rawData.projectRaw) return null;
 
     const project = parseProjectFile(rawData.projectRaw, id);
@@ -221,12 +257,16 @@ export class ElectronStorageAdapter implements IStorageService {
       notes,
     };
 
-    // Lazily populate SQLite search index in the background without blocking UI
+    // Populate in-memory search index right away, then upgrade to SQLite + captured/OCR page text in the background
+    sqliteIndexService.rebuildIndex(projectData);
     setTimeout(() => {
-      sqliteIndexService.init().then(() => {
-        sqliteIndexService.rebuildIndex(projectData);
-      }).catch(() => {});
-    }, 1500);
+      // Neither step re-indexes `projectData`: by now the case may have been edited.
+      sqliteIndexService.initAndSync().catch(() => {});
+      this.api.evidence
+        ?.captureTexts?.(id)
+        .then((texts) => sqliteIndexService.setSourceCaptureTexts(id, texts))
+        .catch(() => {});
+    }, 300);
 
     return projectData;
   }
@@ -309,7 +349,9 @@ export class ElectronStorageAdapter implements IStorageService {
   async rebuildIndex(projectId: string): Promise<void> {
     const data = await this.getProject(projectId);
     if (!data) return;
-    await sqliteIndexService.rebuildIndex(data);
+    await sqliteIndexService.init();
+    const captureTexts = (await this.api.evidence?.captureTexts?.(projectId).catch(() => ({}))) ?? {};
+    sqliteIndexService.rebuildIndex(data, captureTexts);
   }
 
   async exportProjectZip(projectId: string): Promise<Blob> {

@@ -8,7 +8,7 @@ Editors (entity, relationship, source, note) save about a second after you stop 
 
 ## Version history (desktop)
 
-TRACE keeps its own snapshots of a case's Markdown files and graph layout in `<workspace>/.trace/history/<case>/` (not inside the case folder, so it never ends up in an export). A snapshot is taken 15 seconds after the last edit, when you press **Save version now**, before a restore and before a merge. Identical states are not stored twice; file contents are stored once by SHA-256.
+TRACE keeps its own snapshots of a case's Markdown files and graph layout in `<workspace>/.trace/history/<case>/` (not inside the case folder, so it never ends up in an export). A snapshot is taken 15 seconds after the last edit, when you press **Save version now**, before a restore, before a merge, before a bulk delete, and before importing tool output or applying **AI proposals**. Identical states are not stored twice; file contents are stored once by SHA-256.
 
 **History** (Case brief toolbar) lists versions. For a version you can see which files it added, changed or removed, read a line diff of one file, compare it with the current case, and **Go back to this version**. Restoring first saves the current state, verifies the snapshot, then rewrites the case files; evidence files are not touched. Up to 300 automatic versions are kept; named ones are never removed automatically.
 
@@ -25,14 +25,21 @@ Removing a case *permanently* also removes its history and backups. “Keep file
 
 ## Lock and encrypt a case (desktop)
 
-**Lock** (Case brief toolbar, ⌘K → “lock”) packs the case into `<workspace>/vaults/<id>.trace-vault`, encrypted with a passphrase, and removes the plain folder together with the case's history and backups (they contain plain copies).
+**Lock** (Case brief toolbar, ⌘K → “lock”) packs the case into `<workspace>/vaults/<id>.trace-vault`, encrypted with a passphrase, and removes the plain folder together with the case's history, backups and any pending MCP proposals (they contain plain copies).
 
 - Key: scrypt (N=2¹⁷, r=8, p=1) from the passphrase and a random salt. Cipher: AES-256-GCM; the header, including the key-derivation settings, is authenticated.
 - The encrypted file is read back and every file is verified **before** anything is deleted. A weak passphrase (under 10 characters) is refused.
 - **There is no recovery.** Lose the passphrase and the data is gone.
 - Locked cases appear in the case list with a lock. Open one to be asked for the passphrase; unlocking restores the folder and removes the encrypted file until you lock it again.
 - **What it does not do**: while a case is unlocked it is an ordinary folder, readable by anything on your computer. The case id (folder name) stays visible. The search index lives in memory only. If the app is killed while a case is unlocked, the plain folder remains.
-- The MCP server cannot read locked cases.
+- The MCP server cannot read or queue proposals for locked cases.
+
+## AI proposals and MCP write safety (desktop)
+
+- Both **MCP server** (read access) and **Allow write** (proposal queue) are **off by default** in **Tools → MCP server**.
+- Enabling **Allow write** never gives an AI agent direct write access to case files (`<workspace>/projects/`): `propose_entity`, `propose_relationship`, `propose_note` and `attach_source` only append items to `<workspace>/.trace/proposals/<case>/` as **Candidate** records tagged `mcp`.
+- Nothing enters the case until you review it in **Tools → AI proposals** (using the same duplicate-aware review as external imports) and click **Save version & apply to case**, which first saves a version in **History** and never overwrites existing records.
+- Every MCP write call (queued or refused) is recorded in `<workspace>/.trace/mcp-audit.jsonl` and visible in **Tools → MCP server**.
 
 ## Network: proxy and Tor (desktop)
 
@@ -40,9 +47,10 @@ Removing a case *permanently* also removes its history and backups. “Keep file
 
 | Traffic | Routed? |
 | :--- | :--- |
-| Sherlock, Maigret | Yes (`--proxy`) |
-| Holehe, Ignorant | Yes (`ALL_PROXY` / `HTTP(S)_PROXY`; the SOCKS helper package is installed with them or added on first proxied run) |
+| Sherlock, Maigret, whoisit | Yes (`--proxy`) |
+| Social Analyzer, Holehe, Ignorant, waymore | Yes (`ALL_PROXY` / `HTTP(S)_PROXY`; the SOCKS helper package is installed with them or added on first proxied run) |
 | DNSRecon, dnstwist | **No**: they send raw DNS queries. While a proxy is on they are blocked, unless you allow direct runs |
+| ExifTool | Offline only: inspects local files and makes no network requests |
 | Page capture (screenshot / PDF / MHTML) | Yes; WebRTC address leaks are disabled |
 | API requests and Wayback lookups | Yes |
 | Update check | No (made by the app window) |

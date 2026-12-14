@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { useDialogA11y } from '@/components/common/Dialog';
+import { showInFileManager } from '@/utils/fileManager';
 import {
   X,
   Folder,
@@ -95,15 +97,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setUpdateState('idle');
   };
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const subtitleId = useId();
+  useDialogA11y(isOpen, onClose, dialogRef);
 
   if (!isOpen) return null;
 
@@ -140,14 +137,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       className="fixed inset-0 z-[70] flex items-center justify-center p-6 bg-[var(--t-overlay)]"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="bg-[var(--t-panel)] border border-[var(--t-border-strong)] rounded-[4px] w-full max-w-[760px] shadow-popover flex flex-col max-h-[85vh] overflow-hidden text-[12px]">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={subtitleId}
+        tabIndex={-1}
+        className="t-dialog-enter bg-[var(--t-panel)] border border-[var(--t-border-strong)] rounded-[4px] w-full max-w-[760px] shadow-popover flex flex-col max-h-[85vh] overflow-hidden text-[12px] outline-none"
+      >
         {/* Header */}
         <div className="h-[48px] shrink-0 flex items-center justify-between pl-5 pr-3 border-b border-[var(--t-border)]">
           <div className="min-w-0">
-            <h2 className="text-[13px] font-semibold text-zinc-100 leading-tight">Application Settings</h2>
-            <p className="text-[11px] text-zinc-500 leading-tight mt-0.5">Appearance, saving, files, network and updates</p>
+            <h2 id={titleId} className="text-[13px] font-semibold text-zinc-100 leading-tight">Application Settings</h2>
+            <p id={subtitleId} className="text-[11px] text-zinc-500 leading-tight mt-0.5">Appearance, saving, files, network and updates</p>
           </div>
-          <button type="button" onClick={onClose} className="t-icon-btn" title="Close  (Esc)">
+          <button type="button" onClick={onClose} className="t-icon-btn" title="Close  (Esc)" aria-label="Close settings">
             <X />
           </button>
         </div>
@@ -193,7 +198,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {onOpenInExplorer && (
                   <button type="button" onClick={() => onOpenInExplorer(activeProjectId)} className="t-btn">
                     <FolderOpen className="w-3.5 h-3.5 opacity-70" />
-                    {isDesktop ? 'Show in Finder' : 'Download project files'}
+                    {isDesktop ? showInFileManager() : 'Download project files'}
                   </button>
                 )}
               </div>
@@ -549,6 +554,11 @@ const UpdateResultRow: React.FC<{ result: UpdateCheckResult }> = ({ result }) =>
           View release
         </a>
       </div>
+      {(window as any).electronAPI?.installedVia === 'nix' && (
+        <div className="text-zinc-500 mt-1.5">
+          Installed with Nix: update with <code className="font-mono">nix profile upgrade</code>, or <code className="font-mono">nix flake update</code> in the flake that pins Trace.
+        </div>
+      )}
       {latest.notes && <ReleaseNotes markdown={latest.notes} className="mt-2 max-h-[220px] overflow-y-auto rounded-[3px] border border-[var(--t-border)] bg-[var(--t-bg)] px-3 py-2" />}
     </div>
   );

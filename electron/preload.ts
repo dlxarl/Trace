@@ -11,6 +11,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   createProject: (name: string, description?: string, id?: string) =>
     ipcRenderer.invoke('projects:create', { name, description, id }),
   getProject: (id: string) => ipcRenderer.invoke('projects:get', id),
+  cancelRead: () => ipcRenderer.invoke('projects:cancelRead'),
+  getCloudService: () => ipcRenderer.invoke('storage:cloud'),
+  onReadProgress: (callback: (p: { projectId: string; done: number; total: number }) => void) => {
+    const handler = (_: any, p: any) => callback(p);
+    ipcRenderer.on('storage:readProgress', handler);
+    return () => {
+      ipcRenderer.removeListener('storage:readProgress', handler);
+    };
+  },
   saveProject: (raw: string) => ipcRenderer.invoke('projects:save', raw),
   deleteProject: (id: string, mode?: 'delete' | 'keep' | 'trash') => ipcRenderer.invoke('projects:delete', id, mode),
   getStorageUsage: () => ipcRenderer.invoke('storage:usage'),
@@ -38,7 +47,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // History snapshots and backups
   history: {
     list: (projectId: string) => ipcRenderer.invoke('history:list', projectId),
-    snapshot: (projectId: string, label?: string) => ipcRenderer.invoke('history:snapshot', projectId, label),
+    snapshot: (projectId: string, label?: string, reason?: string) => ipcRenderer.invoke('history:snapshot', projectId, label, reason),
     changes: (projectId: string, id: string, against: 'previous' | 'current') => ipcRenderer.invoke('history:changes', projectId, id, against),
     file: (projectId: string, id: string, file: string) => ipcRenderer.invoke('history:file', projectId, id, file),
     restore: (projectId: string, id: string) => ipcRenderer.invoke('history:restore', projectId, id),
@@ -106,6 +115,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Platform & Window State
   platform: process.platform,
+  /** 'nix' when started by the Nix flake's wrapper: updates come from Nix, not GitHub downloads. */
+  installedVia: process.env.TRACE_INSTALLED_VIA === 'nix' ? 'nix' : 'download',
   isFullScreen: () => ipcRenderer.invoke('window:isFullScreen'),
   onFullScreenChange: (callback: (isFull: boolean) => void) => {
     const handler = (_: any, isFull: boolean) => callback(isFull);
@@ -140,6 +151,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('evidence:open', { projectId, sourceId, captureId, name }),
     exportFiles: (projectId: string) => ipcRenderer.invoke('evidence:export', projectId),
     importFiles: (projectId: string, files: { path: string; data: Uint8Array }[]) => ipcRenderer.invoke('evidence:import', { projectId, files }),
+    ocr: (projectId: string, sourceId: string, captureId: string) => ipcRenderer.invoke('evidence:ocr', { projectId, sourceId, captureId }),
+    captureTexts: (projectId: string) => ipcRenderer.invoke('evidence:captureTexts', projectId),
   },
   saveReportPdf: (html: string, fileName: string) => ipcRenderer.invoke('report:savePdf', { html, fileName }),
 
@@ -147,10 +160,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   tools: {
     status: () => ipcRenderer.invoke('tools:status'),
     install: (id: string) => ipcRenderer.invoke('tools:install', id),
+    update: (id: string) => ipcRenderer.invoke('tools:update', id),
+    checkUpdates: () => ipcRenderer.invoke('tools:checkUpdates'),
     installPython: () => ipcRenderer.invoke('tools:installPython'),
     uninstall: (id: string) => ipcRenderer.invoke('tools:uninstall', id),
     run: (id: string, input: string, runId: string) => ipcRenderer.invoke('tools:run', { id, input, runId }),
     cancel: (runId: string) => ipcRenderer.invoke('tools:cancel', runId),
+    pickFile: () => ipcRenderer.invoke('tools:pickFile'),
+    listRuns: (projectId: string) => ipcRenderer.invoke('tools:listRuns', projectId),
+    saveRun: (projectId: string, record: unknown) => ipcRenderer.invoke('tools:saveRun', projectId, record),
+    markRunAdded: (projectId: string, runId: string) => ipcRenderer.invoke('tools:markRunAdded', projectId, runId),
+    deleteRun: (projectId: string, runId: string) => ipcRenderer.invoke('tools:deleteRun', projectId, runId),
     onLog: (cb: (e: { runId: string; line: string; stream: string }) => void) => {
       const handler = (_: unknown, e: { runId: string; line: string; stream: string }) => cb(e);
       ipcRenderer.on('tools:log', handler);
@@ -158,9 +178,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   },
 
-  // Read-only MCP server switch
+  // MCP server switches, AI proposal queue and write audit log
   mcp: {
     status: () => ipcRenderer.invoke('mcp:status'),
     setEnabled: (enabled: boolean) => ipcRenderer.invoke('mcp:setEnabled', enabled),
+    setWriteEnabled: (enabled: boolean) => ipcRenderer.invoke('mcp:setWriteEnabled', enabled),
+    listProposals: (projectId: string) => ipcRenderer.invoke('mcp:listProposals', projectId),
+    proposalCounts: () => ipcRenderer.invoke('mcp:proposalCounts'),
+    removeProposals: (projectId: string, proposalIds: string[]) => ipcRenderer.invoke('mcp:removeProposals', projectId, proposalIds),
+    clearProposals: (projectId: string) => ipcRenderer.invoke('mcp:clearProposals', projectId),
+    auditLog: (opts?: { projectId?: string; limit?: number }) => ipcRenderer.invoke('mcp:auditLog', opts),
   },
 });

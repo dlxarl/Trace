@@ -13,11 +13,13 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export type EvidenceKind = 'screenshot' | 'pdf' | 'mhtml';
+export type EvidenceKind = 'screenshot' | 'pdf' | 'mhtml' | 'text' | 'ocr';
 export const EVIDENCE_FILES: Record<EvidenceKind, string> = {
   screenshot: 'screenshot.png',
   pdf: 'page.pdf',
   mhtml: 'page.mhtml',
+  text: 'page.txt',
+  ocr: 'ocr.txt',
 };
 const ALLOWED_NAMES = new Set([...Object.values(EVIDENCE_FILES), 'capture.json']);
 const ID_RE = /^[a-zA-Z0-9_\-.]{1,128}$/;

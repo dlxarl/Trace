@@ -1,5 +1,15 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { applyFilters, hasFilters, NO_FILTERS, parseSavedSearches } from '../features/search/filters';
+import { parseSearchQuery } from '../features/search/queryParser';
+import { splitHighlights } from '../features/search/highlight';
+import { extractTextFromMhtml } from '../services/evidence/captureText';
+import { readProjectCaptureTexts, saveOcrText, tesseractLanguages } from '../../electron/captureText';
+import { writeCapture } from '../../electron/evidenceStore';
+import { sqliteIndexService } from '../services/sqliteIndex';
+import { createSampleProject } from '../services/storage/sampleData';
 import { CASE_TEMPLATES, buildTemplateRecords, getTemplate } from '../services/templates/caseTemplates';
 import type { SearchResult } from '../types';
 
@@ -42,6 +52,151 @@ describe('search filters', () => {
     expect(out[0].filters.kinds).toEqual(['entity']);
     expect(out[1].filters).toEqual(NO_FILTERS);
     expect(parseSavedSearches('nope')).toEqual([]);
+  });
+});
+
+describe('search operators, match highlighting, and captured page / OCR text indexing', () => {
+  it('parses type:, tag: and status: operators alongside quoted phrases', () => {
+    const q = parseSearchQuery('type:person type:"ip address" tag:#vip tag:"tier-1" status:candidate "shadow financial" rostova');
+    expect(q.entityTypes).toEqual(['person', 'ip']);
+    expect(q.tags).toEqual(['vip', 'tier-1']);
+    expect(q.statuses).toEqual(['candidate']);
+    expect(q.terms).toEqual(['shadow financial', 'rostova']);
+    expect(q.hasOperators).toBe(true);
+
+    const k = parseSearchQuery('type:links status:confirmed');
+    expect(k.kinds).toEqual(['relationship']);
+    expect(k.statuses).toEqual(['confirmed']);
+  });
+
+  it('splits text safely into highlighted and plain segments without HTML injection', () => {
+    const segs = splitHighlights('Elena <script>alert(1)</script> Rostova', ['rostova', '<script>']);
+    expect(segs.filter((s) => s.match).map((s) => s.text)).toEqual(['<script>', 'Rostova']);
+    expect(segs.map((s) => s.text).join('')).toBe('Elena <script>alert(1)</script> Rostova');
+  });
+
+  it('extracts text from MHTML web archives and indexes captured page & OCR text for operator search', async () => {
+    const mhtml = [
+      'From: <Saved by Blink>',
+      'Content-Type: multipart/related; type="text/html"; boundary="----MultipartBoundary--xyz----"',
+      '',
+      '------MultipartBoundary--xyz----',
+      'Content-Type: text/html',
+      'Content-Transfer-Encoding: quoted-printable',
+      '',
+      '<html><head><style>.x{color:red}</style><script>var secret="ignore";</script></head>',
+      '<body><h1> Corporate Registry Extract </h1><p>Beneficial owner: =C3=89lodie Vance, Director of Helios Maritime=2E</p></body></html>',
+      '------MultipartBoundary--xyz------',
+    ].join('\r\n');
+
+    const extracted = extractTextFromMhtml(mhtml);
+    expect(extracted).toContain('Corporate Registry Extract');
+    expect(extracted).toContain('Élodie Vance, Director of Helios Maritime.');
+    expect(extracted).not.toContain('var secret');
+
+    const tmpProject = fs.mkdtempSync(path.join(os.tmpdir(), 'trace-search-ocr-'));
+    try {
+      const sample = createSampleProject();
+      const pid = sample.project.id;
+      const src = sample.sources[0];
+      sample.relationships[0] = { ...sample.relationships[0], status: 'candidate', extraFrontmatter: { tags: ['mcp'] } };
+
+      writeCapture(
+        tmpProject,
+        src.id,
+        { url: 'https://registry.example/helios', title: 'Helios Registry' },
+        {
+          mhtml: Buffer.from(mhtml, 'utf-8'),
+          ocr: Buffer.from('SCANNED STAMP: PASSPORT SERIAL ZX-994821-KIEV', 'utf-8'),
+        },
+      );
+
+      const captureTexts = await readProjectCaptureTexts(tmpProject);
+      expect(captureTexts[src.id]).toContain('Helios Maritime');
+      expect(captureTexts[src.id]).toContain('ZX-994821-KIEV');
+
+      await sqliteIndexService.init();
+      sqliteIndexService.rebuildIndex(sample, captureTexts);
+
+      // Search inside MHTML captured page text
+      const mhtmlHits = sqliteIndexService.search(pid, 'Helios Maritime');
+      expect(mhtmlHits.map((h) => h.id)).toContain(src.id);
+      expect(mhtmlHits.find((h) => h.id === src.id)?.snippet).toContain('[Captured page / OCR]');
+
+      // Search inside OCR text with `type:source` operator
+      const ocrHits = sqliteIndexService.search(pid, 'type:source ZX-994821-KIEV');
+      expect(ocrHits.map((h) => h.id)).toEqual([src.id]);
+
+      // Operator-only queries: `type:person tag:tier-1` and `status:candidate tag:mcp`
+      const personHits = sqliteIndexService.search(pid, 'type:person tag:tier-1');
+      expect(personHits.length).toBeGreaterThan(0);
+      expect(personHits.every((h) => h.type === 'entity' && h.entityType === 'person')).toBe(true);
+
+      const relHits = sqliteIndexService.search(pid, 'status:candidate tag:mcp');
+      expect(relHits.map((h) => h.id)).toEqual([sample.relationships[0].id]);
+    } finally {
+      fs.rmSync(tmpProject, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('search index in larger and non-English cases', () => {
+  const indexed = async (change: (p: ReturnType<typeof createSampleProject>) => void) => {
+    const sample = createSampleProject();
+    change(sample);
+    await sqliteIndexService.init();
+    sqliteIndexService.rebuildIndex(sample);
+    return sample;
+  };
+
+  it('ignores case in Cyrillic text', async () => {
+    const p = await indexed((s) => (s.entities[0] = { ...s.entities[0], name: 'Олена Їжак', markdownBody: 'Живе у місті КИЇВ' }));
+    for (const q of ['олена', 'ЇЖАК', 'київ']) {
+      expect(sqliteIndexService.search(p.project.id, q).map((h) => h.id)).toContain(p.entities[0].id);
+    }
+  });
+
+  it('finds links by operator even behind hundreds of entities', async () => {
+    const p = await indexed((s) => {
+      const base = s.entities[0];
+      s.entities = [...s.entities, ...Array.from({ length: 400 }, (_, i) => ({ ...base, id: `bulk-${i}`, name: `Bulk ${i}` }))];
+    });
+    const links = sqliteIndexService.search(p.project.id, 'type:link');
+    expect(links).toHaveLength(p.relationships.length);
+  });
+
+  it('treats % and _ as ordinary characters', async () => {
+    const p = await indexed(() => {});
+    expect(sqliteIndexService.search(p.project.id, '%_%')).toEqual([]);
+  });
+
+  it('keeps the capture title searchable after its page text arrives', async () => {
+    const p = await indexed((s) => {
+      s.sources[0] = { ...s.sources[0], captures: [{ id: 'c1', captured_at: '2026-01-01T00:00:00Z', url: 'https://x.test', title: 'Quarterly Ledger', files: [] }] };
+    });
+    sqliteIndexService.setSourceCaptureTexts(p.project.id, { [p.sources[0].id]: 'body of the page' });
+    for (const q of ['quarterly ledger', 'body of the page']) {
+      expect(sqliteIndexService.search(p.project.id, q).map((h) => h.id)).toEqual([p.sources[0].id]);
+    }
+  });
+});
+
+describe('offline OCR', () => {
+  it('asks Tesseract for the system languages that are installed, plus English', () => {
+    expect(tesseractLanguages(['uk-UA', 'en-PL', 'pl'], ['eng', 'osd', 'ukr'])).toEqual(['ukr', 'eng']);
+    expect(tesseractLanguages(['ja'], ['eng'])).toEqual(['eng']);
+    expect(tesseractLanguages(['uk'], [])).toEqual([]);
+  });
+
+  it('does not recreate a case that was locked while text was being recognised', async () => {
+    const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'trace-ocr-')), 'case');
+    await saveOcrText(dir, 'src-1', 'cap1', 'text');
+    expect(fs.existsSync(dir)).toBe(false);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'project.md'), '');
+    await saveOcrText(dir, 'src-1', 'cap1', 'text');
+    expect(fs.readFileSync(path.join(dir, '.trace', 'ocr', 'src-1', 'cap1.txt'), 'utf8')).toBe('text');
+    fs.rmSync(path.dirname(dir), { recursive: true, force: true });
   });
 });
 

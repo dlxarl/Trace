@@ -25,3 +25,7 @@ release
 *.sln
 *.sw?
 dist-mcp
+
+# Nix
+result
+result-*
