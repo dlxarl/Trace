@@ -24,8 +24,8 @@ buildNpmPackage {
 
   nodejs = nodejs_22;
 
-  # After any change to package-lock.json: set this to lib.fakeHash, run
-  # `nix build`, and paste the hash Nix reports (see docs/NIX.md).
+  # Follows package-lock.json. The "Nix update" workflow corrects it on pull
+  # requests; by hand, see docs/NIX.md.
   npmDepsHash = "sha256-GuWrbeEvz5o7gZpebxnhee6MgBgVgSAWHLRMLN1QZuk=";
 
   env = {
