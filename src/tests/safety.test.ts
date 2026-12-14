@@ -204,9 +204,9 @@ describe('evidence import from zip', () => {
       { path: 'evidence/../x/20260101T000000Z/page.pdf', data: new Uint8Array([1]) },
       { path: 'evidence/s1/../../page.pdf', data: new Uint8Array([1]) },
     ]);
-    expect(out).toEqual({ written: 1, rejected: 3 });
+    expect(out).toEqual({ written: ['evidence/s1/20260101T000000Z/screenshot.png'], rejected: 3 });
     const again = importEvidenceFiles(caseDir, [{ path: 'evidence/s1/20260101T000000Z/screenshot.png', data: new Uint8Array([9]) }]);
-    expect(again.written).toBe(0);
+    expect(again.written).toEqual([]);
     expect(fs.readFileSync(path.join(caseDir, 'evidence/s1/20260101T000000Z/screenshot.png'))[0]).toBe(1);
   });
 
@@ -214,9 +214,11 @@ describe('evidence import from zip', () => {
     const zip = new JSZip();
     zip.file('project.md', '---\nid: c1\nname: "Case"\n---\n');
     zip.file('evidence/s1/20260101T000000Z/page.pdf', 'pdf');
+    zip.file('evidence/s1/20260101T000000Z/page.txt', 'text');
+    zip.file('evidence/log.jsonl', '{}');
     zip.file('evidence/s1/20260101T000000Z/notes.txt', 'x');
     const b = await readCaseBundle(await zipToBundleFiles(await zip.generateAsync({ type: 'arraybuffer' })), 'x');
-    expect(b.evidence?.map((e) => e.path)).toEqual(['evidence/s1/20260101T000000Z/page.pdf']);
+    expect(b.evidence?.map((e) => e.path)).toEqual(['evidence/s1/20260101T000000Z/page.pdf', 'evidence/s1/20260101T000000Z/page.txt', 'evidence/log.jsonl']);
     expect(b.skipped).toEqual(['evidence/s1/20260101T000000Z/notes.txt']);
     expect(Buffer.from(await b.evidence![0].bytes()).toString()).toBe('pdf');
   });

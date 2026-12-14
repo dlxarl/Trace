@@ -83,7 +83,8 @@ A four-step welcome tour runs on first launch (<kbd>⌘K</kbd> → *tour* to rep
 - Sources are cited by relationships as evidence, each with a URL, capture date and the investigator's explanation. Every relationship has an **evidence class** derived from its status: *Observed fact*, *Hypothesis* or *Disproven*.
 - **Capture page** (desktop): a full-page screenshot, a PDF and an MHTML archive, each with a recorded SHA-256, saved in the case's `evidence/` folder. **Verify** re-hashes them to show nothing changed. Look up or request a Wayback Machine snapshot from the same place.
 - **Source ratings**: optional Admiralty code (reliability A–F, credibility 1–6) shown wherever the source is cited.
-- **Report**: export the case as Markdown, HTML or PDF with findings, statuses, numbered sources, ratings and evidence hashes.
+- **Evidence log** (desktop): every capture, import and check is added to a hash-chained log, so later changes to it are detectable. Export it with all file hashes as a manifest.
+- **Report**: a short brief, a full report or a chain of custody, or pick the sections yourself. Export as Markdown, HTML, Word or PDF, with the graph and the timeline.
 - **Export graph**: GraphML (Gephi, yEd, Cytoscape) or a STIX 2.1 bundle (MISP, OpenCTI).
 
 Preserved evidence travels with a case `.zip` and is restored on import in the desktop app. See [docs/EVIDENCE.md](docs/EVIDENCE.md).
@@ -115,6 +116,7 @@ No accounts, no cloud sync, no telemetry. Each case is a folder of Markdown file
 ├── entities/*.md         # one file per entity (YAML frontmatter + notes)
 ├── relationships/*.md    # direction, status, confidence, dates, evidence
 ├── sources/*.md          # evidence and provenance (rating, archive link, capture hashes)
+├── evidence/log.jsonl             # hash-chained evidence log
 ├── evidence/<source>/<capture>/   # preserved copies: screenshot.png, page.pdf, page.mhtml, capture.json
 ├── notes/*.md            # analyst notes, including the scratchpad
 └── graph-layout.json     # saved node positions
@@ -221,7 +223,7 @@ The version has a single source: `version` in `package.json`, read by the render
 
 ```
 electron/                  Main and preload processes: filesystem, HTTP, window, tool runner, portable Python, disk usage,
-                           case import, page capture, evidence store, history, backups, encryption (vault), key store
+                           case import, page capture, evidence store and log, history, backups, encryption (vault), key store
 src/
 ├── components/
 │   ├── common/            Dialog, tooltip, action menu, toggle, scratchpad, save badge, entity icons, Markdown editor
@@ -242,7 +244,7 @@ src/
 │   ├── import/ extract/   Import adapters and review plan; indicator extraction from text
 │   ├── merge/ report/ export/ templates/ diff/   Merge planning, report model, GraphML/STIX, case templates, line diff
 │   ├── tools/             Tool catalog, output parsers, proxy and key helpers
-│   ├── evidence/          Wayback Machine lookup
+│   ├── evidence/          Wayback Machine lookup, evidence log format, manifest
 │   ├── updates/           SemVer comparison and GitHub Releases update checker
 │   ├── transforms/ discovery/   Transform registry; relationship discovery heuristics
 │   ├── theme.ts preferences.ts saveStatus.ts paletteRecent.ts

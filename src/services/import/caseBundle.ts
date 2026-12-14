@@ -32,12 +32,12 @@ export interface BundleFile {
 }
 
 export interface BundleEvidence {
-  /** evidence/<source>/<capture>/<file> */
+  /** evidence/<source>/<capture>/<file>, or evidence/log.jsonl */
   path: string;
   bytes: () => Promise<Uint8Array>;
 }
 
-const EVIDENCE_PATH = /^evidence\/[^/]+\/[^/]+\/(screenshot\.png|page\.pdf|page\.mhtml|capture\.json)$/;
+const EVIDENCE_PATH = /^evidence\/(log\.jsonl|[^/]+\/[^/]+\/(screenshot\.png|page\.(pdf|mhtml|txt)|ocr\.txt|capture\.json))$/;
 
 export interface CaseBundle {
   data: ProjectData;

@@ -6,6 +6,7 @@
  */
 import JSZip from 'jszip';
 import { ENTITY_TYPES } from '@/types';
+import { escapeXml } from '@/utils/xml';
 import type { BuiltinColumnKey, RecordColumnsConfig, RecordRow } from './buildRecords';
 
 export interface ExportColumn {
@@ -86,23 +87,6 @@ export function excelColumnName(index: number): string {
     n = Math.floor(n / 26) - 1;
   }
   return name;
-}
-
-function escapeXml(str: string): string {
-  // Strip XML 1.0 disallowed control chars (except \t, \n, \r)
-  let clean = '';
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (code === 0x09 || code === 0x0a || code === 0x0d || (code >= 0x20 && code <= 0xd7ff) || (code >= 0xe000 && code <= 0xfffd)) {
-      clean += str[i];
-    }
-  }
-  return clean
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
 }
 
 function sanitizeSheetName(raw: string): string {

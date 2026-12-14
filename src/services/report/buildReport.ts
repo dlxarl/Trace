@@ -20,8 +20,19 @@ import {
   type Relationship,
   type Source,
 } from '@/types';
+import { describeChain, describeEntry, type CustodyReport } from '@/services/evidence/custody';
+import { normaliseSections, REPORT_TEMPLATES, type ReportSection } from './sections';
+import { timelinePicture, type TimelinePicture } from './timelineSvg';
 
 export interface ReportOptions {
+  /** Parts to print. Default: the full report, plus notes when includeNotes is set. */
+  sections?: ReportSection[];
+  /** Include the reasoning written on relationships. Default true. */
+  includeReasoning?: boolean;
+  /** List preserved copies and their SHA-256 under each source. Default true. */
+  includeHashes?: boolean;
+  /** Result of the evidence check, for the chain of custody (desktop). */
+  custody?: CustodyReport;
   /** Include relationships marked rejected (disproven). Default false. */
   includeRejected?: boolean;
   /** Include entity attributes. Default true. */
@@ -36,7 +47,20 @@ export interface ReportOptions {
   appVersion?: string;
 }
 
+export interface ReportCustody {
+  intact: boolean;
+  chain: string;
+  lastHash: string;
+  checkedAt: string;
+  events: { n: number; at: string; what: string; tool: string }[];
+  files: { path: string; sha256: string; status: 'intact' | 'modified' | 'missing' }[];
+  unlogged: string[];
+}
+
 export interface ReportModel {
+  sections: ReportSection[];
+  timeline?: TimelinePicture;
+  custody?: ReportCustody;
   title: string;
   generatedAt: string;
   author?: string;
@@ -95,7 +119,25 @@ function explanationOf(r: Relationship): string {
   return /Describe why this relationship is being considered|Document supporting and contradicting observations/.test(p) ? '' : p;
 }
 
+const minute = (iso: string) => iso.slice(0, 16).replace('T', ' ');
+const second = (iso: string) => iso.slice(0, 19).replace('T', ' ');
+
+function custodyOf(c: CustodyReport): ReportCustody {
+  return {
+    intact: c.log.problem === null && c.files.every((f) => f.status === 'ok'),
+    chain: describeChain(c.log),
+    lastHash: c.log.head,
+    checkedAt: second(c.checkedAt),
+    events: c.log.entries.map((en) => ({ n: en.seq, at: second(en.at), what: `${describeEntry(en)}${en.source && en.action !== 'captured' ? ` · ${en.source}` : ''}`, tool: en.app })),
+    files: c.files.map((f) => ({ path: f.path, sha256: f.sha256, status: f.status === 'ok' ? ('intact' as const) : f.status })),
+    unlogged: c.unlogged,
+  };
+}
+
 export function buildReportModel(data: ProjectData, opts: ReportOptions = {}): ReportModel {
+  const generated = opts.generatedAt ?? new Date();
+  const sections = normaliseSections(opts.sections ?? [...REPORT_TEMPLATES.find((t) => t.id === 'full')!.sections, ...(opts.includeNotes ? (['notes'] as const) : [])]);
+  const has = (s: ReportSection) => sections.includes(s);
   const includeAttributes = opts.includeAttributes !== false;
   const entityById = new Map<string, Entity>(data.entities.map((e) => [e.id, e]));
   const nameOf = (id: string) => entityById.get(id)?.name ?? id;
@@ -133,7 +175,7 @@ export function buildReportModel(data: ProjectData, opts: ReportOptions = {}): R
     period: r.valid_from || r.valid_to ? `${r.valid_from || '?'} – ${r.valid_to || 'ongoing'}` : '',
     confidence: typeof r.confidence === 'number' ? `${Math.round(r.confidence * (r.confidence <= 1 ? 100 : 1))}%` : '',
     refs: [...new Set((r.evidence || []).map(cite).filter((n) => n > 0))],
-    explanation: explanationOf(r),
+    explanation: opts.includeReasoning === false ? '' : explanationOf(r),
   }));
   data.sources.forEach((s) => cite(s.id));
   const citedCount = new Map<string, number>();
@@ -162,8 +204,11 @@ export function buildReportModel(data: ProjectData, opts: ReportOptions = {}): R
   const byClass = (c: string) => rels.filter((r) => evidenceClassOf(r.status) === c).length;
 
   return {
+    sections,
+    timeline: has('timeline') ? timelinePicture({ ...data, relationships: rels }, generated.getTime()) : undefined,
+    custody: has('custody') && opts.custody ? custodyOf(opts.custody) : undefined,
     title: data.project.name,
-    generatedAt: (opts.generatedAt ?? new Date()).toISOString(),
+    generatedAt: generated.toISOString(),
     author: opts.author?.trim() || undefined,
     appVersion: opts.appVersion,
     brief: prose(data.project.markdownBody, 3000),
@@ -199,12 +244,15 @@ export function buildReportModel(data: ProjectData, opts: ReportOptions = {}): R
         .filter(Boolean)
         .join('; '),
       cited: citedCount.get(s.id) || 0,
-      captures: (s.captures || []).map((c) => ({ at: c.captured_at, files: c.files.map((f) => ({ name: f.name, sha256: f.sha256 })) })),
+      captures: (opts.includeHashes === false ? [] : s.captures || []).map((c) => ({ at: c.captured_at, files: c.files.map((f) => ({ name: f.name, sha256: f.sha256 })) })),
     })),
-    notes: opts.includeNotes ? data.notes.map((n) => ({ title: n.title, body: prose(n.markdownBody, 4000) })) : [],
+    notes: has('notes') ? data.notes.map((n) => ({ title: n.title, body: prose(n.markdownBody, 4000) })) : [],
     graphImage: opts.graphImage && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(opts.graphImage) ? opts.graphImage : undefined,
   };
 }
+
+/** Said wherever the hash is printed: the chain proves nothing to someone who can replace the whole log. */
+export const LAST_HASH_NOTE = 'Keep a copy of this hash outside the case: it shows later whether the log was cut short or rewritten.';
 
 // ── Markdown ───────────────────────────────────────────────────────────────
 
@@ -213,53 +261,80 @@ const refs = (r: number[]) => (r.length ? r.map((n) => `[S${n}]`).join(' ') : '�
 
 export function renderReportMarkdown(m: ReportModel): string {
   const out: string[] = [];
+  const has = (s: ReportSection) => m.sections.includes(s);
   out.push(`# ${m.title}`, '');
-  out.push(`*Investigation report · generated ${m.generatedAt.slice(0, 16).replace('T', ' ')} UTC${m.author ? ` · ${m.author}` : ''}*`, '');
-  if (m.brief) out.push('## Summary', '', m.brief, '');
-  out.push('## At a glance', '', ...m.stats.map((s) => `- **${s.label}:** ${s.value}`), '');
-  if (m.keyEntities.length) {
+  out.push(`*Investigation report · generated ${minute(m.generatedAt)} UTC${m.author ? ` · ${m.author}` : ''}*`, '');
+  if (has('summary') && m.brief) out.push('## Summary', '', m.brief, '');
+  if (has('stats')) out.push('## At a glance', '', ...m.stats.map((s) => `- **${s.label}:** ${s.value}`), '');
+  if (m.timeline) {
+    out.push('## Timeline', '', '| Period | Relationship | Type |', '| :--- | :--- | :--- |');
+    m.timeline.periods.forEach((p) => out.push(`| ${p.period} | ${mdCell(p.label)} | ${mdCell(p.type)} |`));
+    out.push('');
+  }
+  if (has('keyEntities') && m.keyEntities.length) {
     out.push('## Key entities', '', '| Entity | Type | Links |', '| :--- | :--- | ---: |');
     m.keyEntities.forEach((e) => out.push(`| ${mdCell(e.name)} | ${e.type} | ${e.links} |`));
     out.push('');
   }
-  out.push('## Findings', '');
-  if (m.claims.length === 0) out.push('No relationships recorded.', '');
-  else {
-    out.push('| From | Relationship | To | Period | Status | Evidence class | Confidence | Sources |', '| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |');
-    m.claims.forEach((c) =>
-      out.push(`| ${mdCell(c.from)} | ${mdCell(c.type)} ${c.directed ? '→' : '—'} | ${mdCell(c.to)} | ${c.period || '—'} | ${c.status} | ${c.evidenceClass} | ${c.confidence || '—'} | ${refs(c.refs)} |`),
-    );
-    out.push('');
-    const explained = m.claims.filter((c) => c.explanation);
-    if (explained.length) {
-      out.push('### Reasoning', '');
-      explained.forEach((c) => out.push(`**${c.from} ${c.directed ? '→' : '—'} ${c.to} (${c.type}).** ${c.explanation.replace(/\n+/g, ' ')}`, ''));
+  if (has('findings')) {
+    out.push('## Findings', '');
+    if (m.claims.length === 0) out.push('No relationships recorded.', '');
+    else {
+      out.push('| From | Relationship | To | Period | Status | Evidence class | Confidence | Sources |', '| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |');
+      m.claims.forEach((c) =>
+        out.push(`| ${mdCell(c.from)} | ${mdCell(c.type)} ${c.directed ? '→' : '—'} | ${mdCell(c.to)} | ${c.period || '—'} | ${c.status} | ${c.evidenceClass} | ${c.confidence || '—'} | ${refs(c.refs)} |`),
+      );
+      out.push('');
+      const explained = m.claims.filter((c) => c.explanation);
+      if (explained.length) {
+        out.push('### Reasoning', '');
+        explained.forEach((c) => out.push(`**${c.from} ${c.directed ? '→' : '—'} ${c.to} (${c.type}).** ${c.explanation.replace(/\n+/g, ' ')}`, ''));
+      }
+      if (m.unsourcedCount > 0) out.push(`> ${m.unsourcedCount} relationship(s) cite no source and should be read as unverified.`, '');
     }
-    if (m.unsourcedCount > 0) out.push(`> ${m.unsourcedCount} relationship(s) cite no source and should be read as unverified.`, '');
   }
-  out.push('## Entities', '');
-  m.entityGroups.forEach((g) => {
-    out.push(`### ${g.type} (${g.entities.length})`, '');
-    g.entities.forEach((e) => {
-      out.push(`- **${e.name}**${e.aliases.length ? ` (aka ${e.aliases.join(', ')})` : ''}`);
-      e.attributes.forEach(([k, v]) => out.push(`  - ${k}: ${v.replace(/\n+/g, ' ')}`));
+  if (has('entities')) {
+    out.push('## Entities', '');
+    m.entityGroups.forEach((g) => {
+      out.push(`### ${g.type} (${g.entities.length})`, '');
+      g.entities.forEach((e) => {
+        out.push(`- **${e.name}**${e.aliases.length ? ` (aka ${e.aliases.join(', ')})` : ''}`);
+        e.attributes.forEach(([k, v]) => out.push(`  - ${k}: ${v.replace(/\n+/g, ' ')}`));
+      });
+      out.push('');
     });
-    out.push('');
-  });
-  out.push('## Sources', '');
-  if (m.sources.length === 0) out.push('No sources recorded.', '');
-  m.sources.forEach((s) => {
-    out.push(`**[S${s.n}] ${s.title}**${s.rating ? ` · rating ${s.rating}` : ''}`);
-    const meta = [s.type, s.accessed ? `accessed ${s.accessed}` : '', s.ratingText, `cited by ${s.cited}`].filter(Boolean).join(' · ');
-    out.push(`  ${meta}`);
-    if (s.url) out.push(`  ${s.url}`);
-    if (s.archiveUrl) out.push(`  Archived: ${s.archiveUrl}`);
-    s.captures.forEach((c) => {
-      out.push(`  Preserved copy ${c.at.slice(0, 19).replace('T', ' ')} UTC:`);
-      c.files.forEach((f) => out.push(`  - ${f.name} — SHA-256 \`${f.sha256}\``));
+  }
+  if (has('sources')) {
+    out.push('## Sources', '');
+    if (m.sources.length === 0) out.push('No sources recorded.', '');
+    m.sources.forEach((s) => {
+      out.push(`**[S${s.n}] ${s.title}**${s.rating ? ` · rating ${s.rating}` : ''}`);
+      const meta = [s.type, s.accessed ? `accessed ${s.accessed}` : '', s.ratingText, `cited by ${s.cited}`].filter(Boolean).join(' · ');
+      out.push(`  ${meta}`);
+      if (s.url) out.push(`  ${s.url}`);
+      if (s.archiveUrl) out.push(`  Archived: ${s.archiveUrl}`);
+      s.captures.forEach((c) => {
+        out.push(`  Preserved copy ${c.at.slice(0, 19).replace('T', ' ')} UTC:`);
+        c.files.forEach((f) => out.push(`  - ${f.name} — SHA-256 \`${f.sha256}\``));
+      });
+      out.push('');
     });
-    out.push('');
-  });
+  }
+  if (m.custody) {
+    const c = m.custody;
+    out.push('## Chain of custody', '', `${c.chain} Checked ${c.checkedAt} UTC.`, '', `Last log hash: \`${c.lastHash}\``, '', LAST_HASH_NOTE, '');
+    if (c.files.length) {
+      out.push('### Files', '', '| File | State | SHA-256 |', '| :--- | :--- | :--- |');
+      c.files.forEach((f) => out.push(`| ${mdCell(f.path)} | ${f.status === 'intact' ? 'intact' : `**${f.status}**`} | \`${mdCell(f.sha256)}\` |`));
+      out.push('');
+    }
+    if (c.unlogged.length) out.push(`> Not in the log: ${c.unlogged.join(', ')}`, '');
+    if (c.events.length) {
+      out.push('### Evidence log', '', '| # | Time (UTC) | Event | Program |', '| ---: | :--- | :--- | :--- |');
+      c.events.forEach((ev) => out.push(`| ${ev.n} | ${mdCell(ev.at)} | ${mdCell(ev.what)} | ${mdCell(ev.tool)} |`));
+      out.push('');
+    }
+  }
   if (m.notes.length) {
     out.push('## Notes', '');
     m.notes.forEach((n) => out.push(`### ${n.title}`, '', n.body, ''));
@@ -338,56 +413,83 @@ a{color:#2f7d77;word-break:break-all}
 export function renderReportHtml(m: ReportModel): string {
   const cls = (c: string) => (c.startsWith('Observed') ? 'observed' : c.startsWith('Disproven') ? 'disproven' : 'hypothesis');
   const parts: string[] = [];
+  const has = (s: ReportSection) => m.sections.includes(s);
   parts.push(`<h1>${e(m.title)}</h1>`);
-  parts.push(`<div class="meta">Investigation report · generated ${e(m.generatedAt.slice(0, 16).replace('T', ' '))} UTC${m.author ? ` · ${e(m.author)}` : ''}</div>`);
-  if (m.brief) parts.push('<h2>Summary</h2>', paragraphs(m.brief));
-  parts.push('<h2>At a glance</h2>', `<div class="stats">${m.stats.map((s) => `<div class="stat"><b>${e(s.value)}</b><span>${e(s.label)}</span></div>`).join('')}</div>`);
-  if (m.graphImage) parts.push('<h2>Graph</h2>', `<img class="graph" alt="Investigation graph" src="${m.graphImage}">`);
-  if (m.keyEntities.length) {
+  parts.push(`<div class="meta">Investigation report · generated ${e(minute(m.generatedAt))} UTC${m.author ? ` · ${e(m.author)}` : ''}</div>`);
+  if (has('summary') && m.brief) parts.push('<h2>Summary</h2>', paragraphs(m.brief));
+  if (has('stats')) parts.push('<h2>At a glance</h2>', `<div class="stats">${m.stats.map((s) => `<div class="stat"><b>${e(s.value)}</b><span>${e(s.label)}</span></div>`).join('')}</div>`);
+  if (has('graph') && m.graphImage) parts.push('<h2>Graph</h2>', `<img class="graph" alt="Investigation graph" src="${m.graphImage}">`);
+  if (m.timeline) {
+    parts.push('<h2>Timeline</h2>', `<img class="graph" alt="Timeline of dated relationships" src="data:image/svg+xml,${encodeURIComponent(m.timeline.svg)}">`);
+    if (m.timeline.left > 0) parts.push(`<p class="meta">${m.timeline.left} later period(s) are not drawn.</p>`);
+  }
+  if (has('keyEntities') && m.keyEntities.length) {
     parts.push('<h2>Key entities</h2>', '<table><thead><tr><th>Entity</th><th>Type</th><th class="num">Links</th></tr></thead><tbody>');
     m.keyEntities.forEach((k) => parts.push(`<tr><td>${e(k.name)}</td><td>${e(k.type)}</td><td class="num">${k.links}</td></tr>`));
     parts.push('</tbody></table>');
   }
-  parts.push('<h2>Findings</h2>');
-  if (m.claims.length === 0) parts.push('<p>No relationships recorded.</p>');
-  else {
-    parts.push('<table><thead><tr><th>From</th><th>Relationship</th><th>To</th><th>Period</th><th>Status</th><th>Confidence</th><th>Sources</th></tr></thead><tbody>');
-    m.claims.forEach((c) =>
-      parts.push(
-        `<tr><td>${e(c.from)}</td><td>${e(c.type)} ${c.directed ? '→' : '—'}</td><td>${e(c.to)}</td><td>${e(c.period || '—')}</td><td><span class="tag ${cls(c.evidenceClass)}">${e(c.status)} · ${e(c.evidenceClass)}</span></td><td>${e(c.confidence || '—')}</td><td class="ref">${c.refs.length ? c.refs.map((n) => `<a href="#s${n}">[S${n}]</a>`).join(' ') : '—'}</td></tr>`,
-      ),
-    );
-    parts.push('</tbody></table>');
-    const explained = m.claims.filter((c) => c.explanation);
-    if (explained.length) {
-      parts.push('<h3>Reasoning</h3>');
-      explained.forEach((c) => parts.push(`<p><b>${e(c.from)} ${c.directed ? '→' : '—'} ${e(c.to)} (${e(c.type)}).</b> ${e(c.explanation).replace(/\n+/g, ' ')}</p>`));
+  if (has('findings')) {
+    parts.push('<h2>Findings</h2>');
+    if (m.claims.length === 0) parts.push('<p>No relationships recorded.</p>');
+    else {
+      parts.push('<table><thead><tr><th>From</th><th>Relationship</th><th>To</th><th>Period</th><th>Status</th><th>Confidence</th><th>Sources</th></tr></thead><tbody>');
+      m.claims.forEach((c) =>
+        parts.push(
+          `<tr><td>${e(c.from)}</td><td>${e(c.type)} ${c.directed ? '→' : '—'}</td><td>${e(c.to)}</td><td>${e(c.period || '—')}</td><td><span class="tag ${cls(c.evidenceClass)}">${e(c.status)} · ${e(c.evidenceClass)}</span></td><td>${e(c.confidence || '—')}</td><td class="ref">${c.refs.length ? c.refs.map((n) => `<a href="#s${n}">[S${n}]</a>`).join(' ') : '—'}</td></tr>`,
+        ),
+      );
+      parts.push('</tbody></table>');
+      const explained = m.claims.filter((c) => c.explanation);
+      if (explained.length) {
+        parts.push('<h3>Reasoning</h3>');
+        explained.forEach((c) => parts.push(`<p><b>${e(c.from)} ${c.directed ? '→' : '—'} ${e(c.to)} (${e(c.type)}).</b> ${e(c.explanation).replace(/\n+/g, ' ')}</p>`));
+      }
+      if (m.unsourcedCount > 0) parts.push(`<div class="note">${m.unsourcedCount} relationship(s) cite no source and should be read as unverified.</div>`);
     }
-    if (m.unsourcedCount > 0) parts.push(`<div class="note">${m.unsourcedCount} relationship(s) cite no source and should be read as unverified.</div>`);
   }
-  parts.push('<h2>Entities</h2>');
-  m.entityGroups.forEach((g) => {
-    parts.push(`<h3>${e(g.type)} (${g.entities.length})</h3><ul>`);
-    g.entities.forEach((en) => {
-      const attrs = en.attributes.length ? `<ul>${en.attributes.map(([k, v]) => `<li>${e(k)}: ${/^https?:\/\//i.test(v) ? link(v) : e(v)}</li>`).join('')}</ul>` : '';
-      parts.push(`<li><b>${e(en.name)}</b>${en.aliases.length ? ` <span class="meta">aka ${e(en.aliases.join(', '))}</span>` : ''}${attrs}</li>`);
+  if (has('entities')) {
+    parts.push('<h2>Entities</h2>');
+    m.entityGroups.forEach((g) => {
+      parts.push(`<h3>${e(g.type)} (${g.entities.length})</h3><ul>`);
+      g.entities.forEach((en) => {
+        const attrs = en.attributes.length ? `<ul>${en.attributes.map(([k, v]) => `<li>${e(k)}: ${/^https?:\/\//i.test(v) ? link(v) : e(v)}</li>`).join('')}</ul>` : '';
+        parts.push(`<li><b>${e(en.name)}</b>${en.aliases.length ? ` <span class="meta">aka ${e(en.aliases.join(', '))}</span>` : ''}${attrs}</li>`);
+      });
+      parts.push('</ul>');
     });
-    parts.push('</ul>');
-  });
-  parts.push('<h2>Sources</h2>');
-  if (m.sources.length === 0) parts.push('<p>No sources recorded.</p>');
-  m.sources.forEach((s) => {
-    const meta = [e(s.type), s.accessed ? `accessed ${e(s.accessed)}` : '', e(s.ratingText), `cited by ${s.cited}`].filter(Boolean).join(' · ');
-    parts.push(
-      `<div class="src" id="s${s.n}"><div class="t"><span class="ref">[S${s.n}]</span> ${e(s.title)}${s.rating ? ` <span class="tag" title="Admiralty rating">${e(s.rating)}</span>` : ''}</div><div class="m">${meta}</div>` +
-        (s.url ? `<div>${link(s.url)}</div>` : '') +
-        (s.archiveUrl ? `<div>Archived: ${link(s.archiveUrl)}</div>` : '') +
-        s.captures
-          .map((c) => `<div class="m">Preserved copy ${e(c.at.slice(0, 19).replace('T', ' '))} UTC</div>${c.files.map((f) => `<div class="hash">${e(f.name)} — SHA-256 ${e(f.sha256)}</div>`).join('')}`)
-          .join('') +
-        '</div>',
-    );
-  });
+  }
+  if (has('sources')) {
+    parts.push('<h2>Sources</h2>');
+    if (m.sources.length === 0) parts.push('<p>No sources recorded.</p>');
+    m.sources.forEach((s) => {
+      const meta = [e(s.type), s.accessed ? `accessed ${e(s.accessed)}` : '', e(s.ratingText), `cited by ${s.cited}`].filter(Boolean).join(' · ');
+      parts.push(
+        `<div class="src" id="s${s.n}"><div class="t"><span class="ref">[S${s.n}]</span> ${e(s.title)}${s.rating ? ` <span class="tag" title="Admiralty rating">${e(s.rating)}</span>` : ''}</div><div class="m">${meta}</div>` +
+          (s.url ? `<div>${link(s.url)}</div>` : '') +
+          (s.archiveUrl ? `<div>Archived: ${link(s.archiveUrl)}</div>` : '') +
+          s.captures
+            .map((c) => `<div class="m">Preserved copy ${e(c.at.slice(0, 19).replace('T', ' '))} UTC</div>${c.files.map((f) => `<div class="hash">${e(f.name)} — SHA-256 ${e(f.sha256)}</div>`).join('')}`)
+            .join('') +
+          '</div>',
+      );
+    });
+  }
+  if (m.custody) {
+    const c = m.custody;
+    parts.push('<h2>Chain of custody</h2>', `<p class="${c.intact ? '' : 'note'}">${e(c.chain)} Checked ${e(c.checkedAt)} UTC.</p>`);
+    parts.push(`<p>Last log hash:</p><div class="hash">${e(c.lastHash)}</div><p class="meta">${LAST_HASH_NOTE}</p>`);
+    if (c.files.length) {
+      parts.push('<h3>Files</h3><table><thead><tr><th>File and SHA-256</th><th>State</th></tr></thead><tbody>');
+      c.files.forEach((f) => parts.push(`<tr><td>${e(f.path)}<div class="hash">${e(f.sha256)}</div></td><td><span class="tag ${f.status === 'intact' ? 'observed' : 'disproven'}">${f.status}</span></td></tr>`));
+      parts.push('</tbody></table>');
+    }
+    if (c.unlogged.length) parts.push(`<div class="note">Not in the log: ${e(c.unlogged.join(', '))}</div>`);
+    if (c.events.length) {
+      parts.push('<h3>Evidence log</h3><table><thead><tr><th class="num">#</th><th>Time (UTC)</th><th>Event</th><th>Program</th></tr></thead><tbody>');
+      c.events.forEach((ev) => parts.push(`<tr><td class="num">${ev.n}</td><td>${e(ev.at)}</td><td>${e(ev.what)}</td><td>${e(ev.tool)}</td></tr>`));
+      parts.push('</tbody></table>');
+    }
+  }
   if (m.notes.length) {
     parts.push('<h2>Notes</h2>');
     m.notes.forEach((n) => parts.push(`<h3>${e(n.title)}</h3>`, paragraphs(n.body)));
@@ -398,6 +500,6 @@ export function renderReportHtml(m: ReportModel): string {
 
 /** File-system friendly base name for the report. */
 export function reportFileName(title: string, date = new Date()): string {
-  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'investigation';
+  const slug = [...title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')].slice(0, 50).join('').replace(/^-|-$/g, '') || 'investigation';
   return `${slug}-report-${date.toISOString().slice(0, 10)}`;
 }

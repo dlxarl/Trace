@@ -10,6 +10,7 @@ import { CloudFilesError, createCaseQueue, ensureLocal, exists, listCases, readC
 import { detectCloudService } from './cloudStorage';
 import { capturePage } from './capturePage';
 import { ocrEvidenceCapture, readProjectCaptureTexts, runOfflineOcr, saveOcrText } from './captureText';
+import { appendEvidenceLog, checkCustody, logCapture, logImport } from './evidenceLog';
 import { evidencePath, importEvidenceFiles, listEvidenceFiles, verifyCapture, writeCapture } from './evidenceStore';
 import { collectUsage, removeProjectDir, type RemoveMode } from './diskUsage';
 import { createCaseSafety, normaliseBackupSettings, rewriteProjectIdentity, type CaseSafety } from './caseSafety';
@@ -285,6 +286,8 @@ app.on('window-all-closed', () => {
 async function onlineOrPresent(file: string): Promise<boolean> {
   return (await exists(file)) || (await exists(path.join(path.dirname(file), `.${path.basename(file)}.icloud`)));
 }
+
+const appName = () => `TRACE ${app.getVersion()}`;
 
 function setupIpcHandlers() {
   // Dialog: Select directory
@@ -732,22 +735,36 @@ function setupIpcHandlers() {
           await fs.promises.unlink(tmpImg).catch(() => {});
         }
       }
-      // Loading and OCR take a while; a case locked or removed meanwhile must not be recreated.
-      if (!fs.existsSync(path.join(projDir, 'project.md'))) throw new Error('The case was locked or removed during the capture.');
-      const capture = writeCapture(
-        projDir,
-        String(req.sourceId),
-        { url: String(req.url), final_url: page.finalUrl, title: page.title, tool: `TRACE ${app.getVersion()}` },
-        { screenshot: page.screenshot, pdf: page.pdf, mhtml: page.mhtml, text: page.text, ocr: ocrBuf },
-      );
-      return { ok: true, capture, warnings: page.warnings };
+      return await caseQueue.run(String(req.projectId), async () => {
+        // Loading and OCR take a while; a case locked or removed meanwhile must not be recreated.
+        if (!fs.existsSync(path.join(projDir, 'project.md'))) throw new Error('The case was locked or removed during the capture.');
+        const source = String(req.sourceId);
+        const capture = writeCapture(
+          projDir,
+          source,
+          { url: String(req.url), final_url: page.finalUrl, title: page.title, tool: appName() },
+          { screenshot: page.screenshot, pdf: page.pdf, mhtml: page.mhtml, text: page.text, ocr: ocrBuf },
+        );
+        const warnings = [...page.warnings];
+        try {
+          await logCapture(projDir, source, capture, appName());
+        } catch (err: any) {
+          warnings.push(`The evidence log could not be updated: ${err?.message ?? err}`);
+        }
+        return { ok: true, capture, warnings };
+      });
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Capture failed' };
     }
   });
   ipcMain.handle('evidence:import', async (_, req: { projectId: string; files: { path: string; data: Uint8Array }[] }) => {
     try {
-      return { ok: true, ...importEvidenceFiles(getProjectDir(req.projectId), Array.isArray(req.files) ? req.files : []) };
+      const dir = getProjectDir(req.projectId);
+      return await caseQueue.run(String(req.projectId), async () => {
+        const { written, rejected } = importEvidenceFiles(dir, Array.isArray(req.files) ? req.files : []);
+        await logImport(dir, written, appName());
+        return { ok: true, written: written.length, rejected };
+      });
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Import failed' };
     }
@@ -756,9 +773,31 @@ function setupIpcHandlers() {
     try {
       const files = Array.isArray(req.capture?.files) ? req.capture.files.map((f) => ({ name: String(f.name), sha256: String(f.sha256) })) : [];
       await ensureLocal(evidencePath(getProjectDir(req.projectId), String(req.sourceId), String(req.capture?.id)));
-      return { ok: true, files: verifyCapture(getProjectDir(req.projectId), String(req.sourceId), { id: String(req.capture?.id), files }) };
+      const dir = getProjectDir(req.projectId);
+      const source = String(req.sourceId);
+      const capture = String(req.capture?.id);
+      const checks = verifyCapture(dir, source, { id: capture, files });
+      const bad = (status: string) => checks.filter((c) => c.status === status).map((c) => `evidence/${source}/${capture}/${c.name}`);
+      let warning: string | undefined;
+      try {
+        await caseQueue.run(String(req.projectId), () =>
+          appendEvidenceLog(dir, { action: 'verified', source, capture, checked: checks.length, modified: bad('modified'), missing: bad('missing') }, appName()),
+        );
+      } catch (err: any) {
+        warning = `The evidence log could not be updated: ${err?.message ?? err}`;
+      }
+      return { ok: true, files: checks, warning };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Verification failed' };
+    }
+  });
+  ipcMain.handle('evidence:custody', async (_, projectId: string) => {
+    try {
+      const dir = getProjectDir(String(projectId));
+      await ensureLocal(path.join(dir, 'evidence'));
+      return await caseQueue.run(String(projectId), async () => ({ ok: true, custody: await checkCustody(dir, appName()) }));
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'The evidence could not be checked' };
     }
   });
   ipcMain.handle('evidence:open', async (_, req: { projectId: string; sourceId: string; captureId: string; name?: string }) => {
@@ -807,7 +846,7 @@ function setupIpcHandlers() {
   ipcMain.handle('report:savePdf', async (_, req: { html: string; fileName: string }) => {
     const html = String(req?.html ?? '');
     if (!html || html.length > 30 * 1024 * 1024) return { ok: false, error: 'Report is empty or too large' };
-    const name = String(req?.fileName || 'report').replace(/[^\w.\- ]+/g, '_').slice(0, 80);
+    const name = String(req?.fileName || 'report').replace(/[<>:"/\\|?*\p{Cc}]+/gu, '_').slice(0, 80);
     const res = await dialog.showSaveDialog(mainWindow!, { title: 'Save report as PDF', defaultPath: `${name}.pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
     if (res.canceled || !res.filePath) return { ok: false, cancelled: true };
     const tmpDir = fs.mkdtempSync(path.join(app.getPath('temp'), 'trace-report-'));

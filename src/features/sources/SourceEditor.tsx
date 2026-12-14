@@ -92,8 +92,10 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
   const handleVerify = async (c: EvidenceCapture) => {
     if (!evidenceApi || !projectId) return;
     const r = await evidenceApi.verify(projectId, draft.id, c);
-    if (r.ok) setChecks((p) => ({ ...p, [c.id]: r.files }));
-    else setEvidenceMsg({ tone: 'error', text: r.error });
+    if (r.ok) {
+      setChecks((p) => ({ ...p, [c.id]: r.files }));
+      if (r.warning) setEvidenceMsg({ tone: 'warn', text: r.warning });
+    } else setEvidenceMsg({ tone: 'error', text: r.error });
   };
 
   const handleOcr = async (c: EvidenceCapture) => {
