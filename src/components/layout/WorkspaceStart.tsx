@@ -1,6 +1,8 @@
 import React from 'react';
+import { DesktopAppCard } from '@/components/common/DesktopApp';
 
 interface WorkspaceStartProps {
+  isDesktop: boolean;
   importOneDialog: boolean;
   onOpenGraph: () => void;
   onOpenOverview: () => void;
@@ -14,6 +16,7 @@ interface WorkspaceStartProps {
 
 /** Shown in the workspace when every tab is closed: ways to open a view or create something. */
 export const WorkspaceStart: React.FC<WorkspaceStartProps> = ({
+  isDesktop,
   importOneDialog,
   onOpenGraph,
   onOpenOverview,
@@ -24,7 +27,8 @@ export const WorkspaceStart: React.FC<WorkspaceStartProps> = ({
   onNewProject,
   onImport,
 }) => (
-      <div className="absolute inset-0 flex items-center justify-center bg-[var(--t-bg)]">
+      <div className="absolute inset-0 overflow-y-auto bg-[var(--t-bg)]">
+        <div className="min-h-full flex flex-wrap items-center content-center justify-center gap-x-10 gap-y-6 p-6">
         <div className="w-[300px] text-[12px]">
           <div className="t-label mb-2 px-2">Open</div>
           {[
@@ -50,6 +54,13 @@ export const WorkspaceStart: React.FC<WorkspaceStartProps> = ({
               {a.label}
             </button>
           ))}
+        </div>
+        {!isDesktop && (
+          <section className="w-[340px] p-4 rounded-[4px] border border-[var(--t-border)] bg-[var(--t-panel)]">
+            <h2 className="mb-2 text-[12.5px] font-semibold text-zinc-100">Download Trace for desktop</h2>
+            <DesktopAppCard />
+          </section>
+        )}
         </div>
       </div>
 );

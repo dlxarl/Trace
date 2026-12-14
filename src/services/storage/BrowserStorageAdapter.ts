@@ -15,6 +15,7 @@ import {
   Workspace,
 } from '@/types';
 import { IStorageService } from './IStorageService';
+import { KEY_PROJECT_PREFIX } from './savedCases';
 import { createSampleProject } from './sampleData';
 import {
   parseEntityFile,
@@ -33,7 +34,6 @@ import { applyImportTarget, readCaseBundle, zipToBundleFiles, type CaseBundle, t
 
 const STORAGE_KEY_PREFIX = 'trace_osint_';
 const KEY_WORKSPACE = `${STORAGE_KEY_PREFIX}workspace`;
-const KEY_PROJECT_PREFIX = `${STORAGE_KEY_PREFIX}project_`;
 const KEY_GRAPH_PREFIX = `${STORAGE_KEY_PREFIX}graph_`;
 
 export class BrowserStorageAdapter implements IStorageService {

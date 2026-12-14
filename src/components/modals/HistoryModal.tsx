@@ -1,3 +1,4 @@
+import { GetDesktopApp } from '@/components/common/DesktopApp';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Archive, Camera, FolderOpen, History, RotateCcw, Trash2 } from 'lucide-react';
 import { Dialog } from '@/components/common/Dialog';
@@ -123,6 +124,9 @@ export const HistoryModal: React.FC<Props> = ({ isOpen, onClose, projectId, proj
       <Dialog isOpen={isOpen} onClose={onClose} title="History & backups" width={460}>
         <div className="px-4 py-4 text-[11.5px] text-zinc-400 leading-relaxed">
           Version history and backups are kept on disk by the desktop app. In the browser, use <span className="text-zinc-200">Settings → Export</span> to save a copy of the case.
+          <div className="mt-3">
+            <GetDesktopApp />
+          </div>
         </div>
       </Dialog>
     );

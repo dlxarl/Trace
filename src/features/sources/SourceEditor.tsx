@@ -1,3 +1,4 @@
+import { GetDesktopApp } from '@/components/common/DesktopApp';
 import React, { useState } from 'react';
 import { showInFileManager } from '@/utils/fileManager';
 import { EditorLayout, Field, FieldGrid, FormSection } from '@/components/common/EditorForm';
@@ -277,7 +278,10 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
               {capturing ? 'Capturing…' : 'Capture page'}
             </button>
           ) : (
-            <span className="text-[11px] text-zinc-500">Capturing pages is available in the desktop app</span>
+            <>
+              <span className="text-[11px] text-zinc-500">Capturing pages is available in the desktop app</span>
+              <GetDesktopApp />
+            </>
           )
         }
       >

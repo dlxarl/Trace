@@ -59,6 +59,7 @@ import { drafts, draftKey } from '@/services/drafts';
 import { describeSaveError } from '@/services/saveErrors';
 import { useSaveOnLeave } from '@/hooks/useSaveOnLeave';
 import { useNotice } from '@/hooks/useNotice';
+import { DesktopAppBanner, DesktopAppDialog } from '@/components/common/DesktopApp';
 import { ErrorBoundary } from '@/components/common/ErrorBoundary';
 import { forgetGraphViews } from '@/features/graph/graphMemory';
 import { usePreferences, setPreferences } from '@/services/preferences';
@@ -1412,6 +1413,8 @@ export function App() {
         {isElectron && isWin && !isFullScreen && <div className="w-[138px] shrink-0 pointer-events-none" />}
       </header>
 
+      {projectData && activeTab && <DesktopAppBanner />}
+
       {/* Main Body Below Top Header */}
       <div className="flex-1 flex overflow-hidden min-h-0">
         {/* Left Sidebar */}
@@ -1528,6 +1531,7 @@ export function App() {
 
           {projectData && !activeTab && (
             <WorkspaceStart
+              isDesktop={isElectron}
               importOneDialog={importOneDialog}
               onOpenGraph={() => openTab('graph', undefined, 'Interactive Graph')}
               onOpenOverview={() => openTab('overview', undefined, 'Project Overview')}
@@ -1952,6 +1956,7 @@ export function App() {
       />
 
       {noticeDialog}
+      <DesktopAppDialog />
 
       <CommandPaletteModal
         isOpen={commandPaletteOpen}

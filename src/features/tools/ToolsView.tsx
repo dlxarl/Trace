@@ -1,3 +1,4 @@
+import { GetDesktopApp } from '@/components/common/DesktopApp';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Bot, Download, History, LayoutGrid, Loader2, RefreshCw, Search, Sparkles } from 'lucide-react';
 import type { ProjectData } from '@/types';
@@ -418,7 +419,12 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
                     </span>
                   )
                 )}
-                {!desktop && <span className="text-[11.5px] text-zinc-400">Tools can be installed and run in the desktop app.</span>}
+                {!desktop && (
+                  <>
+                    <span className="text-[11.5px] text-zinc-400">Tools can be installed and run in the desktop app.</span>
+                    <GetDesktopApp />
+                  </>
+                )}
               </div>
               {desktop && !status ? (
                 <SkeletonCards count={4} label="Checking installed tools…" />
