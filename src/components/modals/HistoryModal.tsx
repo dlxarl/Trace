@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Archive, Camera, FolderOpen, History, RotateCcw, Trash2 } from 'lucide-react';
 import { Dialog } from '@/components/common/Dialog';
+import { EmptyState } from '@/components/common/EmptyState';
+import { SkeletonRows } from '@/components/common/Skeleton';
 import { Toggle } from '@/components/common/Toggle';
 import type { BackupInfo, FileChange, SnapshotInfo } from '@/types';
 import { formatBytes } from '@/utils/format';
@@ -50,12 +52,18 @@ export const HistoryModal: React.FC<Props> = ({ isOpen, onClose, projectId, proj
   const [list, setList] = useState<BackupInfo[]>([]);
   const [settings, setSettings] = useState<{ enabled: boolean; intervalMin: number; keep: number } | null>(null);
   const [confirm, setConfirm] = useState<{ kind: 'snapshot' | 'backup'; id: string } | null>(null);
+  const [loadingSnaps, setLoadingSnaps] = useState(false);
 
   const loadSnaps = useCallback(async () => {
     if (!history || !projectId) return;
-    const l = await history.list(projectId);
-    setSnaps(l);
-    setSelected((cur) => (cur && l.some((s) => s.id === cur) ? cur : (l[0]?.id ?? null)));
+    setLoadingSnaps(true);
+    try {
+      const l = await history.list(projectId);
+      setSnaps(l);
+      setSelected((cur) => (cur && l.some((s) => s.id === cur) ? cur : (l[0]?.id ?? null)));
+    } finally {
+      setLoadingSnaps(false);
+    }
   }, [history, projectId]);
   const loadBackups = useCallback(async () => {
     if (!backups || !projectId) return;
@@ -184,8 +192,14 @@ export const HistoryModal: React.FC<Props> = ({ isOpen, onClose, projectId, proj
             </button>
           </div>
 
-          {snaps.length === 0 ? (
-            <div className="text-[11.5px] text-zinc-500 py-6 text-center">No versions yet. They appear after the first edit.</div>
+          {loadingSnaps && snaps.length === 0 ? (
+            <SkeletonRows count={4} label="Loading version history…" />
+          ) : snaps.length === 0 ? (
+            <EmptyState
+              icon={<History />}
+              title="No saved versions yet"
+              description="Versions are recorded automatically when you edit the case, or whenever you press Save version now."
+            />
           ) : (
             <div className="grid grid-cols-[250px_1fr] gap-3 min-h-[260px]">
               <ul className="border border-[var(--t-border)] rounded-[3px] overflow-y-auto max-h-[330px] divide-y divide-[var(--t-border)]" aria-label="Versions">

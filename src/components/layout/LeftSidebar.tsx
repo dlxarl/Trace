@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Entity,
   EntityType,
@@ -26,9 +26,10 @@ import {
 } from 'lucide-react';
 import { ActivityRail } from './ActivityRail';
 import { ExplorerContextMenu, type ExplorerContextMenuState } from './ExplorerContextMenu';
+import { buildExplorerRows, stepExplorerKey, stepExplorerTabKey, type ExplorerItemNavRow, type ExplorerView } from './explorerNav';
+import { EmptyState } from '@/components/common/EmptyState';
 import { NewQuickSourceModal } from '@/components/modals/NewQuickSourceModal';
 import { OSINT_STARTER_PACK } from '@/services/quickSources/starterPack';
-
 interface LeftSidebarProps {
   isOpen: boolean;
   onToggle: () => void;
@@ -73,8 +74,6 @@ interface LeftSidebarProps {
   onResize?: (width: number) => void;
   onResetWidth?: () => void;
 }
-
-type ExplorerView = 'entities' | 'links' | 'sources' | 'notes' | 'tools';
 
 type SidebarContextMenuState = ExplorerContextMenuState;
 
@@ -140,6 +139,10 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [filter, setFilter] = useState<string>('');
   const [entitySort, setEntitySort] = useState<'name' | 'degree'>('degree');
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const filterRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef<Partial<Record<ExplorerView, HTMLButtonElement | null>>>({});
   const toggleGroup = (t: string) =>
     setCollapsedGroups((prev) => {
       const next = new Set(prev);
@@ -286,8 +289,94 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   };
   const addLabel = { entities: 'New entity', links: 'New relationship', sources: 'New source', notes: 'New note', tools: 'Add bookmark / API' }[view];
 
-  const Empty: React.FC<{ text: string }> = ({ text }) => (
-    <div className="px-3 py-3 text-[11.5px] text-zinc-600">{q ? 'No matches' : text}</div>
+  const navRows = buildExplorerRows({
+    view,
+    hasFilter: !!q,
+    collapsedGroups,
+    groupedEntities,
+    relationships: filteredRels,
+    sources: filteredSources,
+    notes: filteredNotes,
+    quickSources: filteredQuick,
+  });
+
+  const activeNavIndex = focusedKey ? navRows.findIndex((r) => r.key === focusedKey) : -1;
+
+  const focusNavIndex = (idx: number) => {
+    const target = navRows[idx];
+    if (!target) return;
+    setFocusedKey(target.key);
+    requestAnimationFrame(() => {
+      const el = listRef.current?.querySelector<HTMLElement>(`[data-nav-key="${CSS.escape(target.key)}"]`);
+      el?.scrollIntoView({ block: 'nearest' });
+    });
+  };
+
+  const openQuickItem = (qs: QuickSource) => {
+    if (qs.source_type === 'api') {
+      setApiModalQs(qs);
+    } else if (qs.projectId && qs.projectId === activeProjectId) {
+      onOpenTab('source', qs.id.replace('qs-', ''), qs.title, { isPreview: true });
+    } else if (qs.url && isSafeUrl(qs.url)) {
+      window.open(qs.url, '_blank');
+    }
+  };
+
+  const openNavItem = (row: ExplorerItemNavRow, pinned: boolean) => {
+    const opts = pinned ? { isPinned: true, isPreview: false } : { isPreview: true };
+    if (row.itemType === 'entity') onOpenTab('entity', row.id, row.title, opts);
+    else if (row.itemType === 'relationship') onOpenTab('relationship', row.id, row.title, opts);
+    else if (row.itemType === 'source') onOpenTab('source', row.id, row.title, opts);
+    else if (row.itemType === 'note') onOpenTab('note', row.id, row.title, opts);
+    else {
+      const qs = filteredQuick.find((x) => x.id === row.id);
+      if (qs) openQuickItem(qs);
+    }
+  };
+
+  const deleteNavItem = (row: ExplorerItemNavRow) => {
+    if (row.itemType === 'entity') onDeleteEntity?.(row.id);
+    else if (row.itemType === 'relationship') onDeleteRelationship?.(row.id);
+    else if (row.itemType === 'source') onDeleteSource?.(row.id);
+    else if (row.itemType === 'note') onDeleteNote?.(row.id);
+    else onRemoveQuickSource?.(row.id);
+  };
+
+  const handleListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    const action = stepExplorerKey(e, navRows, activeNavIndex);
+    if (!action) return;
+    e.preventDefault();
+    if (action.type === 'focus') focusNavIndex(action.index);
+    else if (action.type === 'toggle-group') toggleGroup(action.groupType);
+    else if (action.type === 'open') openNavItem(action.row, action.pinned);
+    else if (action.type === 'delete') deleteNavItem(action.row);
+    else if (action.type === 'focus-filter') {
+      filterRef.current?.focus();
+      filterRef.current?.select();
+    } else if (action.type === 'create') {
+      handleAdd();
+    }
+  };
+
+  const Empty: React.FC<{ text: string; actionLabel?: string }> = ({ text, actionLabel }) => (
+    <EmptyState
+      compact
+      title={q ? 'No matches' : text}
+      description={q ? `Nothing in ${view} matches “${filter.trim()}”.` : undefined}
+      actions={
+        q ? (
+          <button type="button" onClick={() => setFilter('')} className="t-btn !h-[22px]">
+            Clear filter
+          </button>
+        ) : actionLabel ? (
+          <button type="button" onClick={handleAdd} className="t-btn !h-[22px]">
+            <Plus className="w-3 h-3" />
+            <span>{actionLabel}</span>
+          </button>
+        ) : undefined
+      }
+    />
   );
 
   return (
@@ -317,13 +406,36 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
       {/* Explorer */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <div className="h-[28px] flex items-stretch border-b border-[var(--t-border)] shrink-0 overflow-x-auto [&::-webkit-scrollbar]:hidden">
+        <div
+          role="tablist"
+          aria-label="Explorer sections"
+          className="h-[28px] flex items-stretch border-b border-[var(--t-border)] shrink-0 overflow-x-auto [&::-webkit-scrollbar]:hidden"
+        >
           {views.map((v) => (
             <button
               key={v.id}
+              ref={(el) => {
+                tabRefs.current[v.id] = el;
+              }}
               type="button"
+              role="tab"
+              aria-selected={view === v.id}
+              tabIndex={view === v.id ? 0 : -1}
+              data-focus-inset
               onClick={() => setView(v.id)}
-              className={`relative px-[7px] flex items-center gap-1 text-[11.5px] shrink-0 ${
+              onKeyDown={(e) => {
+                const next = stepExplorerTabKey(e.key, view);
+                if (next) {
+                  e.preventDefault();
+                  setView(next);
+                  requestAnimationFrame(() => tabRefs.current[next]?.focus());
+                } else if (e.key === 'ArrowDown' && navRows.length > 0) {
+                  e.preventDefault();
+                  listRef.current?.focus();
+                  if (activeNavIndex < 0) focusNavIndex(0);
+                }
+              }}
+              className={`relative px-[5px] flex items-center gap-1 text-[11px] shrink-0 ${
                 view === v.id
                   ? 'text-zinc-100 after:absolute after:inset-x-1.5 after:bottom-0 after:h-px after:bg-[var(--t-accent)]'
                   : 'text-zinc-500 hover:text-zinc-300'
@@ -339,10 +451,19 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           <div className="relative flex-1 min-w-0">
             <Filter className="w-3 h-3 text-zinc-600 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              ref={filterRef}
               value={filter}
+              aria-label={`Filter ${view === 'links' ? 'relationships' : view}`}
               onChange={(e) => setFilter(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape') setFilter('');
+                if (e.key === 'Escape') {
+                  if (filter) setFilter('');
+                  else listRef.current?.focus();
+                } else if (e.key === 'ArrowDown' && navRows.length > 0) {
+                  e.preventDefault();
+                  listRef.current?.focus();
+                  focusNavIndex(0);
+                }
               }}
               placeholder={`Filter ${view === 'links' ? 'relationships' : view}…`}
               className="t-input !pl-6"
@@ -355,43 +476,75 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
               data-active={entitySort === 'degree'}
               onClick={() => setEntitySort(entitySort === 'degree' ? 'name' : 'degree')}
               title={entitySort === 'degree' ? 'Sorted by connections (click for A–Z)' : 'Sorted A–Z (click to sort by connections)'}
+              aria-label={entitySort === 'degree' ? 'Sort entities A to Z' : 'Sort entities by connections'}
             >
               {entitySort === 'degree' ? <ArrowDownWideNarrow /> : <ArrowDownAZ />}
             </button>
           )}
-          <button type="button" className="t-icon-btn" onClick={handleAdd} title={addLabel}>
+          <button type="button" className="t-icon-btn" onClick={handleAdd} title={addLabel} aria-label={addLabel}>
             <Plus />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto py-0.5">
+        <div
+          ref={listRef}
+          tabIndex={navRows.length > 0 ? 0 : -1}
+          role={view === 'entities' ? 'tree' : 'listbox'}
+          aria-label={`Explorer ${view}`}
+          data-focus-inset
+          onFocus={() => {
+            if (activeNavIndex < 0 && navRows.length > 0) {
+              setFocusedKey(navRows[0].key);
+            }
+          }}
+          onKeyDown={handleListKeyDown}
+          className="flex-1 overflow-y-auto py-0.5 outline-none"
+        >
           {view === 'entities' &&
             (groupedEntities.length === 0 ? (
-              <Empty text="No entities yet" />
+              <Empty text="No entities yet" actionLabel="New entity" />
             ) : (
               groupedEntities.map((g) => {
                 const collapsed = collapsedGroups.has(g.type) && !q;
+                const groupKey = `group:${g.type}`;
                 return (
-                  <div key={g.type}>
-                    <button
-                      type="button"
-                      onClick={() => toggleGroup(g.type)}
-                      className="w-full h-[22px] flex items-center gap-1.5 pl-1.5 pr-2 text-zinc-500 hover:text-zinc-300 sticky top-0 bg-[var(--t-panel)] z-[1]"
+                  <div key={g.type} role="group">
+                    <div
+                      role="treeitem"
+                      aria-expanded={!collapsed}
+                      data-nav-key={groupKey}
+                      onClick={() => {
+                        setFocusedKey(groupKey);
+                        toggleGroup(g.type);
+                      }}
+                      className={`w-full h-[22px] flex items-center gap-1.5 pl-1.5 pr-2 cursor-pointer sticky top-0 z-[1] ${
+                        focusedKey === groupKey
+                          ? 'bg-[var(--t-hover)] text-zinc-200 shadow-[inset_2px_0_0_var(--t-accent)]'
+                          : 'bg-[var(--t-panel)] text-zinc-500 hover:text-zinc-300'
+                      }`}
                     >
                       <ChevronRight className={`w-3 h-3 shrink-0 ${collapsed ? '' : 'rotate-90'}`} />
                       <span className="t-swatch" style={{ background: g.color }} />
                       <span className="t-label !text-zinc-500 flex-1 text-left">{g.label}</span>
                       <span className="font-mono text-[10px] tabular-nums">{g.items.length}</span>
-                    </button>
+                    </div>
                     {!collapsed &&
                       g.items.map((entity) => {
                         const isActive = activeTabType === 'entity' && activeTargetId === entity.id;
                         const deg = degreeMap.get(entity.id) || 0;
+                        const rowKey = `entity:${entity.id}`;
                         return (
                           <div
                             key={entity.id}
+                            role="treeitem"
+                            aria-selected={isActive}
+                            data-nav-key={rowKey}
                             data-selected={isActive}
-                            onClick={() => onOpenTab('entity', entity.id, entity.name, { isPreview: true })}
+                            data-focused={focusedKey === rowKey}
+                            onClick={() => {
+                              setFocusedKey(rowKey);
+                              onOpenTab('entity', entity.id, entity.name, { isPreview: true });
+                            }}
                             onDoubleClick={() => onOpenTab('entity', entity.id, entity.name, { isPinned: true, isPreview: false })}
                             onContextMenu={(e) => openContextMenu(e, 'entity', entity.id, entity.name, { type: entity.type })}
                             className="t-row !pl-[26px]"
@@ -409,15 +562,23 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
           {view === 'links' &&
             (filteredRels.length === 0 ? (
-              <Empty text="No relationships yet" />
+              <Empty text="No relationships yet" actionLabel="New relationship" />
             ) : (
               filteredRels.map((rel) => {
                 const isActive = activeTabType === 'relationship' && activeTargetId === rel.id;
+                const rowKey = `relationship:${rel.id}`;
                 return (
                   <div
                     key={rel.id}
+                    role="option"
+                    aria-selected={isActive}
+                    data-nav-key={rowKey}
                     data-selected={isActive}
-                    onClick={() => onOpenTab('relationship', rel.id, `Rel: ${rel.type}`, { isPreview: true })}
+                    data-focused={focusedKey === rowKey}
+                    onClick={() => {
+                      setFocusedKey(rowKey);
+                      onOpenTab('relationship', rel.id, `Rel: ${rel.type}`, { isPreview: true });
+                    }}
                     onDoubleClick={() => onOpenTab('relationship', rel.id, `Rel: ${rel.type}`, { isPinned: true, isPreview: false })}
                     onContextMenu={(e) => openContextMenu(e, 'relationship', rel.id, `Rel: ${rel.type}`)}
                     className="t-row !h-[36px] !items-start !flex-col !gap-0 justify-center"
@@ -441,15 +602,23 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
           {view === 'sources' &&
             (filteredSources.length === 0 ? (
-              <Empty text="No sources yet" />
+              <Empty text="No sources yet" actionLabel="New source" />
             ) : (
               filteredSources.map((src) => {
                 const isActive = activeTabType === 'source' && activeTargetId === src.id;
+                const rowKey = `source:${src.id}`;
                 return (
                   <div
                     key={src.id}
+                    role="option"
+                    aria-selected={isActive}
+                    data-nav-key={rowKey}
                     data-selected={isActive}
-                    onClick={() => onOpenTab('source', src.id, src.title, { isPreview: true })}
+                    data-focused={focusedKey === rowKey}
+                    onClick={() => {
+                      setFocusedKey(rowKey);
+                      onOpenTab('source', src.id, src.title, { isPreview: true });
+                    }}
                     onDoubleClick={() => onOpenTab('source', src.id, src.title, { isPinned: true, isPreview: false })}
                     onContextMenu={(e) => openContextMenu(e, 'source', src.id, src.title)}
                     className="t-row"
@@ -465,15 +634,23 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
           {view === 'notes' &&
             (filteredNotes.length === 0 ? (
-              <Empty text="No notes yet" />
+              <Empty text="No notes yet" actionLabel="New note" />
             ) : (
               filteredNotes.map((note) => {
                 const isActive = activeTabType === 'note' && activeTargetId === note.id;
+                const rowKey = `note:${note.id}`;
                 return (
                   <div
                     key={note.id}
+                    role="option"
+                    aria-selected={isActive}
+                    data-nav-key={rowKey}
                     data-selected={isActive}
-                    onClick={() => onOpenTab('note', note.id, note.title, { isPreview: true })}
+                    data-focused={focusedKey === rowKey}
+                    onClick={() => {
+                      setFocusedKey(rowKey);
+                      onOpenTab('note', note.id, note.title, { isPreview: true });
+                    }}
                     onDoubleClick={() => onOpenTab('note', note.id, note.title, { isPinned: true, isPreview: false })}
                     onContextMenu={(e) => openContextMenu(e, 'note', note.id, note.title)}
                     className="t-row"
@@ -489,82 +666,87 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
           {view === 'tools' && (
             <>
-              {filteredQuick.map((qs) => (
-                <div
-                  key={qs.id}
-                  onClick={() => {
-                    if (qs.source_type === 'api') {
-                      setApiModalQs(qs);
-                    } else if (qs.projectId && qs.projectId === activeProjectId) {
-                      onOpenTab('source', qs.id.replace('qs-', ''), qs.title, { isPreview: true });
-                    } else if (qs.url && isSafeUrl(qs.url)) {
-                      window.open(qs.url, '_blank');
-                    }
-                  }}
-                  className="group t-row"
-                  title={`${qs.title}${qs.url ? `\n${qs.url}` : ''}${qs.description ? `\n${qs.description}` : ''}`}
-                >
-                  <span className="font-mono text-[9.5px] w-8 shrink-0 text-zinc-500">
-                    {qs.source_type === 'api' ? qs.method || 'GET' : 'WEB'}
-                  </span>
-                  <span className="truncate flex-1">{qs.title}</span>
-                  <span className="hidden group-hover:flex items-center shrink-0">
-                    {qs.source_type === 'api' && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setApiModalQs(qs);
-                        }}
-                        className="p-0.5 text-zinc-500 hover:text-zinc-100"
-                        title="Run request"
-                      >
-                        <Play className="w-3 h-3" />
-                      </button>
-                    )}
-                    {qs.url && (
-                      <a
-                        href={qs.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="p-0.5 text-zinc-500 hover:text-zinc-100"
-                        title="Open in browser"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    )}
-                    {onRemoveQuickSource && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRemoveQuickSource(qs.id);
-                        }}
-                        className="p-0.5 text-zinc-500 hover:text-rose-400"
-                        title="Remove"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                  </span>
-                </div>
-              ))}
+              {filteredQuick.map((qs) => {
+                const rowKey = `quick:${qs.id}`;
+                return (
+                  <div
+                    key={qs.id}
+                    role="option"
+                    aria-selected={focusedKey === rowKey}
+                    data-nav-key={rowKey}
+                    data-focused={focusedKey === rowKey}
+                    onClick={() => {
+                      setFocusedKey(rowKey);
+                      openQuickItem(qs);
+                    }}
+                    className="group t-row"
+                    title={`${qs.title}${qs.url ? `\n${qs.url}` : ''}${qs.description ? `\n${qs.description}` : ''}`}
+                  >
+                    <span className="font-mono text-[9.5px] w-8 shrink-0 text-zinc-500">
+                      {qs.source_type === 'api' ? qs.method || 'GET' : 'WEB'}
+                    </span>
+                    <span className="truncate flex-1">{qs.title}</span>
+                    <span className="hidden group-hover:flex items-center shrink-0">
+                      {qs.source_type === 'api' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setApiModalQs(qs);
+                          }}
+                          className="p-0.5 text-zinc-500 hover:text-zinc-100"
+                          title="Run request"
+                        >
+                          <Play className="w-3 h-3" />
+                        </button>
+                      )}
+                      {qs.url && (
+                        <a
+                          href={qs.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="p-0.5 text-zinc-500 hover:text-zinc-100"
+                          title="Open in browser"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                      {onRemoveQuickSource && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRemoveQuickSource(qs.id);
+                          }}
+                          className="p-0.5 text-zinc-500 hover:text-rose-400"
+                          title="Remove"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+              {q && filteredQuick.length === 0 && quickSources.length > 0 && <Empty text="No bookmarks" />}
               {quickSources.length === 0 && (
-                <div className="px-3 py-3 space-y-2">
-                  <p className="text-[11.5px] text-zinc-600 leading-relaxed">
-                    Bookmark lookup tools and JSON APIs you use across investigations.
-                  </p>
-                  {onAddQuickSource && (
-                    <button
-                      type="button"
-                      onClick={() => OSINT_STARTER_PACK.forEach((tool) => onAddQuickSource(tool))}
-                      className="t-btn"
-                    >
-                      Add common OSINT tools
-                    </button>
-                  )}
-                </div>
+                <EmptyState
+                  compact
+                  title="No bookmarks yet"
+                  description="Bookmark lookup tools and JSON APIs you use across investigations."
+                  actions={
+                    onAddQuickSource ? (
+                      <button
+                        type="button"
+                        onClick={() => OSINT_STARTER_PACK.forEach((tool) => onAddQuickSource(tool))}
+                        className="t-btn"
+                      >
+                        Add common OSINT tools
+                      </button>
+                    ) : undefined
+                  }
+                />
               )}
             </>
           )}

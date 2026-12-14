@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Camera, FileText } from 'lucide-react';
+import { CalendarRange, Camera, FileText } from 'lucide-react';
 import type { ProjectData } from '@/types';
 import { RELATIONSHIP_STATUSES } from '@/types';
 import { Select } from '@/components/common/Select';
+import { EmptyState } from '@/components/common/EmptyState';
 import { buildTimeline } from './buildTimeline';
 
 interface Props {
@@ -52,10 +53,22 @@ export const TimelineView: React.FC<Props> = ({ projectData, onOpenRelationship,
       </div>
 
       {tl.items.length === 0 ? (
-        <div className="p-6 text-zinc-500 max-w-[560px] leading-relaxed">
-          Nothing to show yet. Open a relationship and fill in <span className="text-zinc-300">Time period</span> (for example “director from 2019-03 to 2022-06”) and it will
-          appear here. Sources appear by the date they were accessed or captured.
-        </div>
+        <EmptyState
+          icon={<CalendarRange />}
+          title={entityId ? 'No dated records for this entity' : 'No dated periods or sources yet'}
+          description={
+            entityId
+              ? 'Relationships with a time period and dated sources involving this entity appear here.'
+              : 'Open a relationship and fill in Time period (for example 2019-03 to 2022-06), or set an access/capture date on a source.'
+          }
+          actions={
+            entityId ? (
+              <button type="button" onClick={() => setEntityId('')} className="t-btn">
+                Show all entities
+              </button>
+            ) : undefined
+          }
+        />
       ) : (
         <div className="flex-1 overflow-y-auto">
           {/* axis */}

@@ -36,7 +36,9 @@ import {
   Redo2,
   Undo2,
   Map as MapIcon,
+  Network,
 } from 'lucide-react';
+import { EmptyState } from '@/components/common/EmptyState';
 import { RelationshipDiscoveryModal } from '@/components/modals/RelationshipDiscoveryModal';
 import { EntityPalette } from './EntityPalette';
 import { TransformConsole } from './TransformConsole';
@@ -1923,6 +1925,53 @@ export const GraphView: React.FC<GraphViewProps> = ({
       />
 
       {lassoActive && <LassoOverlay onSelect={handleLasso} onCancel={() => setLassoActive(false)} />}
+      {projectData.entities.length === 0 && (!showNotesOnGraph || (projectData.notes?.length ?? 0) === 0) && (
+        <EmptyState
+          overlay
+          icon={<Network />}
+          title="No entities in this case yet"
+          description="Create an entity, drag a type from the palette onto the canvas, or import tool output to begin mapping connections."
+          actions={
+            <>
+              <button type="button" onClick={onCreateEntity} className="t-btn t-btn-primary">
+                <Plus className="w-3 h-3" />
+                <span>New entity</span>
+              </button>
+              {!isPaletteOpen && (
+                <button type="button" onClick={() => setIsPaletteOpen(true)} className="t-btn">
+                  <Layers className="w-3 h-3" />
+                  <span>Open palette</span>
+                </button>
+              )}
+            </>
+          }
+        />
+      )}
+      {projectData.entities.length > 0 && visibleCounts.nodes === 0 && (
+        <EmptyState
+          overlay
+          icon={<SlidersHorizontal />}
+          title="All entities are hidden by filters"
+          description="Broaden your search or reset active type filters, focus mode, and hidden nodes to bring the graph back into view."
+          actions={
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setAsOf('');
+                setFocus(null);
+                setHiddenNodeIds(new Set());
+                setSelectedEntityTypes(new Set(ENTITY_TYPES.map((t) => t.type)));
+                setSelectedStatuses(new Set(RELATIONSHIP_STATUSES.map((s) => s.status)));
+              }}
+              className="t-btn t-btn-primary"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Show all entities</span>
+            </button>
+          }
+        />
+      )}
       {focus && focusIds && (
         <GraphFocusBar
           name={focusName}

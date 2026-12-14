@@ -49,6 +49,7 @@ import { markBatchAdded } from '@/services/tools/toolStore';
 import { ImportDataModal } from '@/components/modals/ImportDataModal';
 import { WhatsNewModal } from '@/components/modals/WhatsNewModal';
 import { ReportModal } from '@/components/modals/ReportModal';
+import { EmptyState } from '@/components/common/EmptyState';
 import { MergeEntitiesModal } from '@/components/modals/MergeEntitiesModal';
 import { buildTemplateRecords, getTemplate } from '@/services/templates/caseTemplates';
 import { buildPaletteCommands } from '@/components/modals/paletteCommands';
@@ -1337,7 +1338,7 @@ export function App() {
             onOpenShortcuts={() => setShortcutsModalOpen(true)}
             width={effectiveLeftWidth}
             onResize={handleLeftResize}
-            onResetWidth={() => handleLeftResize(270)}
+            onResetWidth={() => handleLeftResize(292)}
           />
         )}
 
@@ -1374,18 +1375,28 @@ export function App() {
           )}
 
           {!isLoading && !projectData && !loading.problem && (
-            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center text-xs text-obsidian-muted gap-3">
-              <p>No active investigation project loaded.</p>
-              <button
-                type="button"
-                onClick={() => {
-                  localStorage.clear();
-                  window.location.reload();
-                }}
-                className="t-btn"
-              >
-                Reset and reload workspace
-              </button>
+            <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--t-bg)]">
+              <EmptyState
+                title="No active investigation loaded"
+                description="Create a new investigation or reset the local workspace state to reload."
+                actions={
+                  <>
+                    <button type="button" onClick={() => setProjectModalOpen(true)} className="t-btn t-btn-primary">
+                      New investigation
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        localStorage.clear();
+                        window.location.reload();
+                      }}
+                      className="t-btn"
+                    >
+                      Reset workspace
+                    </button>
+                  </>
+                }
+              />
             </div>
           )}
 
@@ -1404,7 +1415,7 @@ export function App() {
           )}
 
           {projectData && activeTab && (
-            <>
+            <div key={`${activeProjectId ?? ''}:${activeTab.id}:${activeTab.type}`} className="h-full w-full t-view-enter">
               {activeTab.type === 'graph' && (
                 <GraphView
                   projectData={projectData}
@@ -1466,9 +1477,15 @@ export function App() {
                   const entity = projectData.entities.find((e) => e.id === activeTab.targetId);
                   if (!entity) {
                     return (
-                      <div className="p-8 text-center text-obsidian-dim">
-                        Entity not found or has been deleted.
-                      </div>
+                      <EmptyState
+                        title="Entity not found"
+                        description="This entity has been deleted or moved in another version of the case."
+                        actions={
+                          <button type="button" onClick={() => closeTab(activeTab.id)} className="t-btn">
+                            Close tab
+                          </button>
+                        }
+                      />
                     );
                   }
                   return (
@@ -1499,9 +1516,15 @@ export function App() {
                   const rel = projectData.relationships.find((r) => r.id === activeTab.targetId);
                   if (!rel) {
                     return (
-                      <div className="p-8 text-center text-obsidian-dim">
-                        Relationship not found or has been deleted.
-                      </div>
+                      <EmptyState
+                        title="Relationship not found"
+                        description="This relationship has been deleted or merged."
+                        actions={
+                          <button type="button" onClick={() => closeTab(activeTab.id)} className="t-btn">
+                            Close tab
+                          </button>
+                        }
+                      />
                     );
                   }
                   return (
@@ -1526,9 +1549,15 @@ export function App() {
                   const src = projectData.sources.find((s) => s.id === activeTab.targetId);
                   if (!src) {
                     return (
-                      <div className="p-8 text-center text-obsidian-dim">
-                        Source not found or has been deleted.
-                      </div>
+                      <EmptyState
+                        title="Source not found"
+                        description="This source record has been deleted from the case."
+                        actions={
+                          <button type="button" onClick={() => closeTab(activeTab.id)} className="t-btn">
+                            Close tab
+                          </button>
+                        }
+                      />
                     );
                   }
                   return (
@@ -1552,9 +1581,15 @@ export function App() {
                   const note = projectData.notes.find((n) => n.id === activeTab.targetId);
                   if (!note) {
                     return (
-                      <div className="p-8 text-center text-obsidian-dim">
-                        Note not found or has been deleted.
-                      </div>
+                      <EmptyState
+                        title="Note not found"
+                        description="This note has been deleted from the case."
+                        actions={
+                          <button type="button" onClick={() => closeTab(activeTab.id)} className="t-btn">
+                            Close tab
+                          </button>
+                        }
+                      />
                     );
                   }
                   return (
@@ -1623,7 +1658,7 @@ export function App() {
                   }}
                 />
               )}
-            </>
+            </div>
           )}
         </div>
       </main>

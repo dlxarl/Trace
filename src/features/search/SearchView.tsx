@@ -2,6 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { ENTITY_TYPES, RELATIONSHIP_STATUSES, SearchResult } from '@/types';
 import { applyFilters, hasFilters, loadSavedSearches, NO_FILTERS, RECORD_KINDS, storeSavedSearches, type SavedSearch, type SearchFilters } from './filters';
 import { EntityIcon } from '@/components/common/EntityIcon';
+import { EmptyState } from '@/components/common/EmptyState';
+import { Select } from '@/components/common/Select';
+import { SkeletonRows } from '@/components/common/Skeleton';
 import {
   Search,
   Layers,
@@ -131,18 +134,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
             {k.label}
           </button>
         ))}
-        <select aria-label="Entity type" className="t-input !h-[22px] !w-auto !py-0" value={filters.entityType} onChange={(e) => setFilters((f) => ({ ...f, entityType: e.target.value as SearchFilters['entityType'] }))}>
+        <Select aria-label="Entity type" className="t-input !h-[22px] !w-auto" value={filters.entityType} onChange={(e) => setFilters((f) => ({ ...f, entityType: e.target.value as SearchFilters['entityType'] }))}>
           <option value="">Any entity type</option>
           {ENTITY_TYPES.map((t) => (
             <option key={t.type} value={t.type}>{t.label}</option>
           ))}
-        </select>
-        <select aria-label="Link status" className="t-input !h-[22px] !w-auto !py-0" value={filters.status} onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value as SearchFilters['status'] }))}>
+        </Select>
+        <Select aria-label="Link status" className="t-input !h-[22px] !w-auto" value={filters.status} onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value as SearchFilters['status'] }))}>
           <option value="">Any link status</option>
           {RELATIONSHIP_STATUSES.map((st) => (
             <option key={st.status} value={st.status}>{st.label}</option>
           ))}
-        </select>
+        </Select>
         {hasFilters(filters) && (
           <button type="button" className="text-zinc-500 hover:text-zinc-200" onClick={() => setFilters(NO_FILTERS)}>
             Reset filters
@@ -181,12 +184,30 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
       <div className="flex-1 overflow-y-auto text-[12px]">
         {!query && (
-          <div className="px-4 py-3 text-zinc-600">
-            Full-text search across every record in this case. Matches names, aliases, attribute values, source extracts and note bodies.
-          </div>
+          <EmptyState
+            icon={<Search />}
+            title="Search across this investigation"
+            description="Matches entity names, aliases, attributes, relationship claims, source extracts, and note bodies."
+          />
         )}
+        {isLoading && query && results.length === 0 && <SkeletonRows count={6} label="Searching case records…" />}
         {!isLoading && query && shown.length === 0 && (
-          <div className="px-4 py-3 text-zinc-500">No records match “{query}”{hasFilters(filters) ? ' with these filters' : ''}.</div>
+          <EmptyState
+            icon={<Search />}
+            title={`No records match “${query}”`}
+            description={
+              hasFilters(filters)
+                ? 'Active record filters may be hiding matching results.'
+                : 'Try a shorter term, an alias, or part of a domain, handle, or note.'
+            }
+            actions={
+              hasFilters(filters) ? (
+                <button type="button" onClick={() => setFilters(NO_FILTERS)} className="t-btn">
+                  Reset filters
+                </button>
+              ) : undefined
+            }
+          />
         )}
         {groups.map((g) => (
           <section key={g.label}>

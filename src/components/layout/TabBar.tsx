@@ -145,6 +145,8 @@ export const TabBar: React.FC<TabBarProps> = ({
 
   return (
     <div
+      role="tablist"
+      aria-label="Open tabs"
       className="h-full flex items-stretch select-none overflow-x-auto relative flex-1 min-w-0 [&::-webkit-scrollbar]:hidden"
       style={{ WebkitAppRegion: 'drag' as any }}
       onAuxClick={(e) => {
@@ -170,6 +172,10 @@ export const TabBar: React.FC<TabBarProps> = ({
         return (
           <div
             key={tab.id}
+            role="tab"
+            aria-selected={isActive}
+            tabIndex={isActive ? 0 : -1}
+            data-focus-inset
             data-tab-item="true"
             draggable={true}
             onDragStart={(e) => handleDragStart(e, tab.id)}
@@ -183,6 +189,28 @@ export const TabBar: React.FC<TabBarProps> = ({
               setDragOverTabId(null);
             }}
             onClick={() => onSelectTab(tab.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onSelectTab(tab.id);
+              } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                e.preventDefault();
+                const idx = tabs.findIndex((t) => t.id === tab.id);
+                const next = tabs[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+                if (next) {
+                  onSelectTab(next.id);
+                  const container = e.currentTarget.parentElement;
+                  requestAnimationFrame(() => {
+                    const items = container?.querySelectorAll<HTMLElement>('[data-tab-item="true"]');
+                    const nextIdx = tabs.findIndex((t) => t.id === next.id);
+                    items?.[nextIdx]?.focus();
+                  });
+                }
+              } else if (e.key === 'Delete' && !tab.isPinned && !tab.isDirty) {
+                e.preventDefault();
+                onCloseTab(tab.id);
+              }
+            }}
             onDoubleClick={(e) => {
               e.stopPropagation();
               onTogglePinTab?.(tab.id);
@@ -232,11 +260,12 @@ export const TabBar: React.FC<TabBarProps> = ({
                   (
                     <button
                       type="button"
+                      aria-label={`Close ${tab.title}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         onCloseTab(tab.id);
                       }}
-                      className="opacity-0 group-hover:opacity-100 hover:text-white hover:bg-[var(--t-active)] p-0.5 rounded-[2px] text-zinc-500"
+                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--t-text-strong)] hover:bg-[var(--t-active)] p-0.5 rounded-[2px] text-zinc-500"
                     >
                       <X className="w-3 h-3" />
                     </button>

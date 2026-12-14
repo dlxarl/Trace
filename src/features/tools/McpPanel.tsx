@@ -29,7 +29,7 @@ export const McpPanel: React.FC<{ mcp: McpStatus | null; available: boolean; onT
             aria-checked={mcp.enabled}
             onClick={onToggle}
             title={mcp.enabled ? 'Turn MCP access off' : 'Turn MCP access on'}
-            className={`mt-1 w-9 h-[20px] rounded-full p-[2px] flex transition-colors ${mcp.enabled ? 'bg-[var(--t-accent)] justify-end' : 'bg-zinc-600 justify-start'}`}
+            className={`mt-1 w-9 h-[20px] rounded-full p-[2px] flex transition-colors ${mcp.enabled ? 'bg-[var(--t-accent-fill)] justify-end' : 'bg-[var(--t-switch-off)] justify-start'}`}
           >
             <span className="w-4 h-4 rounded-full bg-[var(--t-on-accent)]" />
           </button>

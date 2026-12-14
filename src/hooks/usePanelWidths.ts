@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 export function usePanelWidths() {
   const [leftSidebarWidth, setLeftSidebarWidth] = useState<number>(() => {
     const saved = localStorage.getItem('trace_sidebar_left_width');
-    return saved ? Math.max(220, Math.min(600, parseInt(saved, 10))) : 270;
+    return saved ? Math.max(220, Math.min(600, parseInt(saved, 10))) : 292;
   });
   const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() => {
     const saved = localStorage.getItem('trace_sidebar_right_width');
@@ -15,14 +15,14 @@ export function usePanelWidths() {
   });
 
   // Keep the central workspace usable on smaller displays (1280px and up):
-  // side panels never take more than ~22–24% of the window each.
+  // side panels never take more than ~23–24% of the window each.
   const [viewportWidth, setViewportWidth] = useState<number>(() => window.innerWidth);
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-  const effectiveLeftWidth = Math.min(leftSidebarWidth, Math.max(230, Math.round(viewportWidth * 0.22)));
+  const effectiveLeftWidth = Math.min(leftSidebarWidth, Math.max(240, Math.round(viewportWidth * 0.23)));
   const effectiveRightWidth = Math.min(rightSidebarWidth, Math.max(250, Math.round(viewportWidth * 0.24)));
 
   const handleLeftResize = (newWidth: number) => {

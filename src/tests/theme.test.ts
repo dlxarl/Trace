@@ -53,6 +53,50 @@ describe('light theme stylesheet', () => {
     const md = css.slice(css.indexOf('/* Markdown prose styling */'));
     expect(md.match(/#[0-9a-fA-F]{3,8}\b/g) ?? []).toEqual([]);
   });
+  it('meets WCAG AA contrast (>= 4.5:1) for text, muted and small grey captions in both themes', () => {
+    const mapOf = (b: string) =>
+      Object.fromEntries([...b.matchAll(/(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\b/g)].map((m) => [m[1], m[2]]));
+    const themeBlock = block(/@theme\s*\{/);
+    const darkMap = { ...mapOf(themeBlock), ...mapOf(block(/:root\s*\{/)) };
+    const lightMap = mapOf(block(/:root\[data-theme='light'\]\s*\{/));
+    const lum = (hex: string) => {
+      const c = [1, 3, 5]
+        .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+        .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    };
+    const ratio = (a: string, b: string) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+
+    for (const [name, tokens] of [
+      ['dark', darkMap],
+      ['light', lightMap],
+    ] as const) {
+      for (const surface of ['--t-bg', '--t-panel']) {
+        for (const fg of [
+          '--t-text-strong',
+          '--t-text',
+          '--t-muted',
+          '--t-dim',
+          '--color-zinc-400',
+          '--color-zinc-500',
+          '--color-zinc-600',
+          '--t-danger',
+          '--t-warn',
+          '--t-status-confirmed',
+          '--t-status-supported',
+          '--t-status-unverified',
+          '--t-status-candidate',
+        ]) {
+          expect(ratio(tokens[fg], tokens[surface]), `${name}: ${fg} on ${surface}`).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+      expect(ratio(tokens['--t-on-accent'], tokens['--t-accent-fill']), `${name}: primary button text`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+  it('defines visible focus rings and respects prefers-reduced-motion', () => {
+    expect(css).toContain(':focus-visible');
+    expect(css).toContain('@media (prefers-reduced-motion: reduce)');
+  });
 });
 
 describe('graph palettes', () => {

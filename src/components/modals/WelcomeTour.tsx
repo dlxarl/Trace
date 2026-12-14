@@ -24,7 +24,7 @@ const STEPS: { title: string; body: string }[] = [
   },
   {
     title: 'The left rail switches views',
-    body: 'Graph, Case brief, Search and Timeline are the four ways to look at a case. Use the button at the bottom of the rail to show labels next to the icons.',
+    body: 'Graph, Case brief, Records, Search, Timeline and Tools are always one click away. Use the button at the bottom of the rail to show labels next to the icons.',
   },
   {
     title: 'The inspector shows details',
@@ -53,6 +53,7 @@ export const WelcomeTour: React.FC<{ isOpen: boolean; onClose: () => void }> = (
       onClose={done}
       title={`Welcome to Trace · ${i + 1} of ${STEPS.length}`}
       width={460}
+      zIndex={65}
       footer={
         <>
           <button type="button" className="t-btn mr-auto" onClick={done}>

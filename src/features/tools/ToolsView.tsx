@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, Download, LayoutGrid, Loader2, RefreshCw } from 'lucide-react';
+import { Bot, Download, LayoutGrid, Loader2, RefreshCw, Search } from 'lucide-react';
+import { EmptyState } from '@/components/common/EmptyState';
+import { SkeletonCards, SkeletonRows } from '@/components/common/Skeleton';
 import type { ProjectData } from '@/types';
 import { TOOL_CATALOG, type ToolId, type ToolSpec } from '@/services/tools/catalog';
 import type { ImportBatch } from '@/services/import/types';
@@ -135,14 +137,20 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
               <span className={`text-[10.5px] ${mcp?.enabled ? 'text-emerald-400' : 'text-zinc-500'}`}>{mcp?.enabled ? 'On' : 'Off'}</span>
             </ListRow>
           )}
-          {onComputer.length > 0 && <ListHead title="Installed" />}
-          {onComputer.map((t) => (
-            <ToolRow key={t.id} spec={t} status={cardStatus(tools, t.id)} active={spec?.id === t.id} onClick={() => setSel({ kind: 'tool', id: t.id })} />
-          ))}
-          {available.length > 0 && <ListHead title="Available" />}
-          {available.map((t) => (
-            <ToolRow key={t.id} spec={t} status={cardStatus(tools, t.id)} active={spec?.id === t.id} onClick={() => setSel({ kind: 'tool', id: t.id })} />
-          ))}
+          {desktop && !status ? (
+            <SkeletonRows count={5} compact label="Checking installed tools…" />
+          ) : (
+            <>
+              {onComputer.length > 0 && <ListHead title="Installed" />}
+              {onComputer.map((t) => (
+                <ToolRow key={t.id} spec={t} status={cardStatus(tools, t.id)} active={spec?.id === t.id} onClick={() => setSel({ kind: 'tool', id: t.id })} />
+              ))}
+              {available.length > 0 && <ListHead title="Available" />}
+              {available.map((t) => (
+                <ToolRow key={t.id} spec={t} status={cardStatus(tools, t.id)} active={spec?.id === t.id} onClick={() => setSel({ kind: 'tool', id: t.id })} />
+              ))}
+            </>
+          )}
         </aside>
 
         <section className="flex-1 min-w-0 overflow-y-auto">
@@ -182,9 +190,26 @@ export const ToolsView: React.FC<ToolsViewProps> = ({ projectData, selectedEntit
                 )}
                 {!desktop && <span className="text-[11.5px] text-zinc-400">Tools can be installed and run in the desktop app.</span>}
               </div>
-              {cards('Installed', onComputer.filter(matches))}
-              {cards('Available', available.filter(matches))}
-              {q && !TOOL_CATALOG.some(matches) && <p className="text-zinc-400">No tools match “{query.trim()}”.</p>}
+              {desktop && !status ? (
+                <SkeletonCards count={4} label="Checking installed tools…" />
+              ) : (
+                <>
+                  {cards('Installed', onComputer.filter(matches))}
+                  {cards('Available', available.filter(matches))}
+                  {q && !TOOL_CATALOG.some(matches) && (
+                    <EmptyState
+                      icon={<Search />}
+                      title={`No tools match “${query.trim()}”`}
+                      description="Search by tool name, category, or PyPI package."
+                      actions={
+                        <button type="button" onClick={() => setQuery('')} className="t-btn">
+                          Clear search
+                        </button>
+                      }
+                    />
+                  )}
+                </>
+              )}
             </div>
           )}
         </section>

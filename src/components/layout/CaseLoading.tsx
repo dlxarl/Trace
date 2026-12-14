@@ -1,6 +1,7 @@
 import React from 'react';
 import { CloudOff } from 'lucide-react';
 import type { LoadProblem } from '@/hooks/useCaseLoading';
+import { SkeletonRows } from '@/components/common/Skeleton';
 
 interface LoadingDetailsProps {
   cloudService: string | null;
@@ -29,13 +30,14 @@ export const CaseLoadingPanel: React.FC<LoadingDetailsProps & { caseName?: strin
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-[var(--t-bg)]">
       <div className="w-72 flex flex-col gap-2">
         {caseName && <p className="text-[13px] font-semibold text-zinc-100 truncate">{caseName}</p>}
-        <div className="h-px w-full bg-zinc-800 overflow-hidden">
+        <div className="h-px w-full bg-[var(--t-border)] overflow-hidden">
           <div
             className="h-full bg-[var(--t-accent)] transition-[width] duration-200 ease-out"
             style={{ width: `${files && files.total > 0 ? Math.max(4, (files.done / files.total) * 100) : 4}%` }}
           />
         </div>
         <LoadingDetails {...details} />
+        <SkeletonRows count={3} compact label="Loading case records…" />
       </div>
     </div>
   );
