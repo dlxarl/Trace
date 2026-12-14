@@ -46,6 +46,8 @@ A four-step welcome tour runs on first launch (<kbd>⌘K</kbd> → *tour* to rep
 - **Light and dark themes** (System, Light, Dark) that the graph, icons and window chrome follow.
 
 **Graph**
+
+- **Trackpad and mouse**: two fingers move, pinch or <kbd>Cmd/Ctrl</kbd> + scroll zooms at the cursor, <kbd>Shift</kbd> + wheel moves sideways. A mouse wheel zooms; **Settings → Scroll on graph** changes that.
 - Force-directed layout (ForceAtlas2-style, Barnes–Hut) that handles thousands of nodes, plus hierarchical, radial and grid layouts. Adding entities places only the new nodes; saved positions are kept.
 - Readable at any scale: muted nodes by entity type, labels revealed by importance as you zoom, icons once nodes are large enough.
 - **Verification is visible**: confirmed and supported links are solid; unverified, candidate and rejected links are dashed or dotted. A midpoint dot shows whether a link cites a source; hovering shows its sources.
@@ -134,7 +136,7 @@ Cases are exported to a `.zip` and imported from a `.zip`, a case folder, or a `
 
 ## Download
 
-Get the latest build from [**GitHub Releases**](https://github.com/dlxarl/Trace/releases): macOS (Apple Silicon and Intel), Windows x64 and Linux x64. The current version is `0.4.0-alpha.1`.
+Get the latest build from [**GitHub Releases**](https://github.com/dlxarl/Trace/releases): macOS (Apple Silicon and Intel), Windows x64 and Linux x64. The current version is `0.4.0-alpha.2`.
 
 **Settings → About & updates → Check for Updates** compares your version with the newest GitHub release (alpha pre-releases included) and shows its notes. Nothing is downloaded or installed automatically. The installed version's release notes are shown under **Changelog** (cached, so they work offline), and a **What's new** dialog appears once after an update. Builds without a published release show no changelog.
 
@@ -168,7 +170,7 @@ npm install
 | `npm test` | Run the tests (Vitest) |
 | `npm run lint` | Lint with oxlint |
 | `npm run build` | Type-check and build the web bundle |
-| `npm run build:mcp` | Build the read-only MCP server to `dist-mcp/trace-mcp.mjs` (also part of `build:electron`) |
+| `npm run build:mcp` | Build the MCP server to `dist-mcp/trace-mcp.mjs` (also part of `build:electron`) |
 | `npm run mcp` | Build and run the MCP server on stdio |
 
 ## Packaging
@@ -183,7 +185,7 @@ Output goes to `release/`.
 | `npm run package:all` | All of the above |
 | `npm run package:dir` | Unpacked macOS `.app` for quick testing |
 
-Intel artifacts are named `…-x86_64.*` (`build/renameArtifacts.cjs` renames electron-builder's `x64`), e.g. `Trace-0.4.0-alpha.1-mac-x86_64.dmg`. The MCP server is bundled automatically.
+Intel artifacts are named `…-x86_64.*` (`build/renameArtifacts.cjs` renames electron-builder's `x64`), e.g. `Trace-0.4.0-alpha.2-mac-x86_64.dmg`. The MCP server is bundled automatically.
 
 ### Releasing
 

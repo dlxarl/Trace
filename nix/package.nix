@@ -26,7 +26,7 @@ buildNpmPackage {
 
   # Follows package-lock.json. The "Nix update" workflow corrects it on pull
   # requests; by hand, see docs/NIX.md.
-  npmDepsHash = "sha256-GuWrbeEvz5o7gZpebxnhee6MgBgVgSAWHLRMLN1QZuk=";
+  npmDepsHash = "sha256-XG6zW4JtK6U5Yg5fRAjdmfhhnjdliMR4XC/eul9WZUg=";
 
   env = {
     ELECTRON_SKIP_BINARY_DOWNLOAD = "1";

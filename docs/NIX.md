@@ -6,7 +6,7 @@ Trace ships a Nix flake (`flake.nix`) for Linux (x86_64, aarch64) and macOS (App
 
 ```bash
 nix run github:dlxarl/Trace            # start Trace
-nix run github:dlxarl/Trace#mcp        # start the read-only MCP server on stdio
+nix run github:dlxarl/Trace#mcp        # start the MCP server on stdio
 nix profile install github:dlxarl/Trace
 ```
 
