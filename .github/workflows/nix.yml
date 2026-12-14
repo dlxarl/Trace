@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+# nix-update.yml starts this workflow again after it commits a new npmDepsHash;
+# the run on the older commit is then cancelled.
+concurrency:
+  group: nix-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.ref_name != 'main' }}
+
 jobs:
   build:
     strategy:
