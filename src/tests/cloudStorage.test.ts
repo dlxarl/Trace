@@ -9,20 +9,38 @@ describe('naming the cloud service of a folder', () => {
   const mac = { platform: 'darwin', home: '/Users/ann' };
   const win = { platform: 'win32', home: 'C:\\Users\\Ann' };
 
-  it('knows the macOS locations', () => {
+  it('knows the macOS locations and returns null when uncertain', () => {
     const at = (p: string, extra = {}) => cloudServiceOf(`/Users/ann/${p}`, { ...mac, ...extra });
     expect(at('Library/Mobile Documents/com~apple~CloudDocs/trace')).toBe('iCloud');
     expect(at('Library/CloudStorage/GoogleDrive-ann@example.com/My Drive/trace')).toBe('Google Drive');
     expect(at('Library/CloudStorage/OneDrive-Personal/trace')).toBe('OneDrive');
     expect(at('Library/CloudStorage/Dropbox/trace')).toBe('Dropbox');
-    expect(at('Library/CloudStorage/SomeDrive-x/trace')).toBe('SomeDrive');
+    expect(at('Library/CloudStorage/SomeDrive-x/trace')).toBeNull();
+    // Stale/unmounted ~/OneDrive folder on macOS (outside ~/Library/CloudStorage) must not falsely claim OneDrive
+    expect(at('OneDrive/trace')).toBeNull();
     expect(at('Documents/trace')).toBeNull();
     expect(at('Documents/trace', { icloudDesktopDocuments: true })).toBe('iCloud');
+    expect(at('Desktop/trace', { icloudDesktop: true })).toBe('iCloud');
     expect(at('Downloads/trace', { icloudDesktopDocuments: true })).toBeNull();
+    // Conflicting roots (e.g. a root + iCloud both claiming ~/Documents) return null rather than guessing
+    expect(
+      at('Documents/trace', {
+        icloudDocuments: true,
+        roots: [{ path: '/Users/ann/Documents', service: 'OneDrive' }],
+      }),
+    ).toBeNull();
+    // Broad root equal to $HOME is ignored
+    expect(
+      at('Documents/trace', {
+        icloudDocuments: true,
+        roots: [{ path: '/Users/ann', service: 'OneDrive' }],
+      }),
+    ).toBe('iCloud');
   });
 
-  it('knows the Windows locations', () => {
+  it('knows the Windows locations and avoids stale OneDrive folder guesses', () => {
     expect(cloudServiceOf('C:\\Users\\Ann\\OneDrive - Work\\Documents\\trace', win)).toBe('OneDrive');
+    expect(cloudServiceOf('C:\\Users\\Ann\\OneDrive\\Documents\\trace', { ...win, allowOneDriveFolderGuess: false })).toBeNull();
     expect(cloudServiceOf('c:\\users\\ann\\iCloudDrive\\trace', win)).toBe('iCloud');
     expect(cloudServiceOf('G:\\My Drive\\trace', win)).toBe('Google Drive');
     expect(cloudServiceOf('D:\\Sync\\trace', { ...win, roots: [{ path: 'D:\\Sync', service: 'OneDrive' }] })).toBe('OneDrive');
@@ -56,11 +74,38 @@ describe('reading cases in the background', () => {
   });
   const dir = () => path.join(root, 'projects/a');
 
-  it('follows a link into a cloud folder', async () => {
+  it('follows a link into a cloud folder and ignores unlinked Windows OneDrive leftovers', async () => {
     const home = path.join(root, 'home');
     fs.mkdirSync(path.join(home, 'Dropbox/trace'), { recursive: true });
     fs.symlinkSync(path.join(home, 'Dropbox/trace'), path.join(root, 'link'));
     expect(await detectCloudService(path.join(root, 'link'), {}, home, 'linux')).toBe('Dropbox');
+
+    // Windows leftover `OneDrive` folder + env var WITHOUT an active linked OneDrive account .ini returns null
+    const winHome = path.join(root, 'winhome');
+    const winOneDrive = path.join(winHome, 'OneDrive');
+    const localAppData = path.join(winHome, 'AppData', 'Local');
+    fs.mkdirSync(path.join(winOneDrive, 'Documents', 'trace'), { recursive: true });
+    fs.mkdirSync(path.join(localAppData, 'Microsoft', 'OneDrive', 'settings', 'Personal'), { recursive: true });
+    fs.writeFileSync(path.join(localAppData, 'Microsoft', 'OneDrive', 'settings', 'Personal', 'global.ini'), '');
+    expect(
+      await detectCloudService(
+        path.join(winOneDrive, 'Documents', 'trace'),
+        { OneDrive: winOneDrive, LOCALAPPDATA: localAppData },
+        winHome,
+        'win32',
+      ),
+    ).toBeNull();
+
+    // Once an active linked account `<cid>.ini` is present, Windows OneDrive is confirmed
+    fs.writeFileSync(path.join(localAppData, 'Microsoft', 'OneDrive', 'settings', 'Personal', 'a1b2c3d4.ini'), 'cid = a1b2c3d4');
+    expect(
+      await detectCloudService(
+        path.join(winOneDrive, 'Documents', 'trace'),
+        { OneDrive: winOneDrive, LOCALAPPDATA: localAppData },
+        winHome,
+        'win32',
+      ),
+    ).toBe('OneDrive');
   });
 
   it('reads everything and reports progress', async () => {

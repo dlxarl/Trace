@@ -19,6 +19,7 @@ import { findWaybackSnapshot, waybackSaveUrl } from '@/services/evidence/wayback
 import { MarkdownEditor } from '@/components/common/MarkdownEditor';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { isSafeUrl } from '@/utils/url';
+import { sqliteIndexService } from '@/services/sqliteIndex';
 import {
   ExternalLink,
   ShieldCheck,
@@ -29,6 +30,7 @@ import {
   Archive,
   Check,
   AlertTriangle,
+  ScanText,
 } from 'lucide-react';
 import { Select } from '@/components/common/Select';
 
@@ -63,6 +65,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
   const [evidenceMsg, setEvidenceMsg] = useState<{ tone: 'ok' | 'warn' | 'error'; text: string } | null>(null);
   const [checks, setChecks] = useState<Record<string, { name: string; status: 'ok' | 'modified' | 'missing' }[]>>({});
   const [waybackBusy, setWaybackBusy] = useState(false);
+  const [ocrBusyId, setOcrBusyId] = useState<string | null>(null);
   const captures = draft.captures ?? [];
   const canCapture = !!evidenceApi && !!projectId && !!draft.url && /^https?:\/\//i.test(draft.url.trim());
 
@@ -78,6 +81,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
     }
     // Saving right away keeps the record of a capture even if the tab is closed.
     commit({ captures: [r.capture, ...captures], accessed_at: r.capture.captured_at });
+    void evidenceApi.captureTexts?.(projectId).then((texts) => sqliteIndexService.setSourceCaptureTexts(projectId, texts)).catch(() => {});
     setEvidenceMsg(
       r.warnings.length
         ? { tone: 'warn', text: `Captured with warnings: ${r.warnings.join(' ')}` }
@@ -90,6 +94,27 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
     const r = await evidenceApi.verify(projectId, draft.id, c);
     if (r.ok) setChecks((p) => ({ ...p, [c.id]: r.files }));
     else setEvidenceMsg({ tone: 'error', text: r.error });
+  };
+
+  const handleOcr = async (c: EvidenceCapture) => {
+    if (!evidenceApi?.ocr || !projectId || ocrBusyId) return;
+    setOcrBusyId(c.id);
+    setEvidenceMsg(null);
+    const r = await evidenceApi.ocr(projectId, draft.id, c.id);
+    setOcrBusyId(null);
+    if (!r.ok) {
+      setEvidenceMsg({ tone: 'error', text: r.error });
+      return;
+    }
+    const texts = await evidenceApi.captureTexts?.(projectId).catch(() => null);
+    if (texts) sqliteIndexService.setSourceCaptureTexts(projectId, texts);
+    setEvidenceMsg({
+      tone: r.text.length > 0 ? 'ok' : 'warn',
+      text:
+        r.text.length > 0
+          ? `Extracted ${r.text.length.toLocaleString()} characters of OCR text (${r.engine}) — now searchable in Full-Text Search.`
+          : 'OCR completed, but no readable text was detected in this screenshot.',
+    });
   };
 
   const handleWayback = async () => {
@@ -289,6 +314,18 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
                     ))}
                   {evidenceApi && projectId && (
                     <>
+                      {evidenceApi.ocr && c.files.some((f) => f.kind === 'screenshot' || f.name === 'screenshot.png') && (
+                        <button
+                          type="button"
+                          className="t-btn !h-[22px]"
+                          disabled={ocrBusyId !== null}
+                          onClick={() => handleOcr(c)}
+                          title="Run offline OCR on screenshot.png so its text can be searched"
+                        >
+                          {ocrBusyId === c.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <ScanText className="w-3 h-3 opacity-70" />}
+                          {ocrBusyId === c.id ? 'OCR…' : 'OCR'}
+                        </button>
+                      )}
                       <button type="button" className="t-btn !h-[22px]" onClick={() => handleVerify(c)} title="Re-hash the files and compare with the recorded SHA-256">
                         <ShieldCheck className="w-3 h-3 opacity-70" />
                         Verify

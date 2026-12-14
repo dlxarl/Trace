@@ -122,6 +122,10 @@ interface GraphViewProps {
   ) => Promise<void> | void;
   onConfirmRelationship?: (relationshipId: string) => void;
   onRunToolOnEntities?: (toolId: ToolId, entityIds: string[]) => void;
+  /** External request (e.g. from Timeline bar click) to filter the graph "As of" an ISO date. */
+  asOfRequest?: { date: string; at: number };
+  /** The request was taken over; it must not come back when the graph is opened again. */
+  onAsOfRequestHandled?: () => void;
   activeRunningTransformId?: string;
 }
 
@@ -150,6 +154,8 @@ export const GraphView: React.FC<GraphViewProps> = ({
   onCreateEntityAtPosition,
   onConfirmRelationship,
   onRunToolOnEntities,
+  asOfRequest,
+  onAsOfRequestHandled,
   activeRunningTransformId,
 }) => {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -216,8 +222,15 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const [showEdgeLabels, setShowEdgeLabels] = useState<boolean>(false);
 
   // "As of" date: hides links that were not in effect then (undated links stay).
-  const [asOf, setAsOf] = useState<string>('');
+  const [asOf, setAsOf] = useState<string>(asOfRequest?.date ?? '');
   const asOfValid = !!parsePartialDate(asOf);
+
+  useEffect(() => {
+    if (asOfRequest) {
+      setAsOf(asOfRequest.date);
+      onAsOfRequestHandled?.();
+    }
+  }, [asOfRequest, onAsOfRequestHandled]);
 
   // Entity Type and Status Filters
   const [selectedEntityTypes, setSelectedEntityTypes] = useState<Set<EntityType>>(
@@ -1907,6 +1920,25 @@ export const GraphView: React.FC<GraphViewProps> = ({
 
       {/* Canvas area (palette docks inside it) */}
       <div className="relative flex-1 min-h-0">
+        {/* On the canvas: in the toolbar a narrow window would cut off the button that clears it. */}
+        {asOfValid && (
+          <span
+            className="absolute top-2 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-1 h-[22px] pl-2 pr-1 rounded-full border border-[var(--t-accent)] bg-[var(--t-active)] text-[11px] text-zinc-100 font-mono whitespace-nowrap shrink-0"
+            title="Showing relationships active as of this date"
+          >
+            <button type="button" onClick={() => setFilterPanelOpen(true)} className="hover:underline whitespace-nowrap">
+              As of {asOf}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAsOf('')}
+              aria-label="Clear As of date filter"
+              className="px-1 text-zinc-400 hover:text-zinc-100"
+            >
+              ×
+            </button>
+          </span>
+        )}
       {/* Behind the canvas, which is transparent; its labels float above */}
       {cyInstance && expandedGroups.length > 0 && (
         <GraphIslands

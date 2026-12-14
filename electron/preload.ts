@@ -151,6 +151,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('evidence:open', { projectId, sourceId, captureId, name }),
     exportFiles: (projectId: string) => ipcRenderer.invoke('evidence:export', projectId),
     importFiles: (projectId: string, files: { path: string; data: Uint8Array }[]) => ipcRenderer.invoke('evidence:import', { projectId, files }),
+    ocr: (projectId: string, sourceId: string, captureId: string) => ipcRenderer.invoke('evidence:ocr', { projectId, sourceId, captureId }),
+    captureTexts: (projectId: string) => ipcRenderer.invoke('evidence:captureTexts', projectId),
   },
   saveReportPdf: (html: string, fileName: string) => ipcRenderer.invoke('report:savePdf', { html, fileName }),
 

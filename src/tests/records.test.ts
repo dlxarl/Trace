@@ -1,5 +1,18 @@
+import JSZip from 'jszip';
 import { describe, it, expect } from 'vitest';
-import { applyTag, buildRecords, filterRecords, NO_RECORD_FILTER, ratingRank, sortRecords } from '../features/records/buildRecords';
+import {
+  allAttributeKeys,
+  applyTag,
+  buildRecords,
+  DEFAULT_RECORD_COLUMNS,
+  filterRecords,
+  groupRecords,
+  NO_RECORD_FILTER,
+  parseSavedRecordViews,
+  ratingRank,
+  sortRecords,
+} from '../features/records/buildRecords';
+import { excelColumnName, recordsToCsv, recordsToXlsx } from '../features/records/exportRecords';
 import type { Entity, ProjectData, Relationship, Source } from '../types';
 
 const ent = (id: string, name: string, type: Entity['type'] = 'person', extra: Partial<Entity> = {}): Entity => ({
@@ -61,6 +74,80 @@ describe('records', () => {
     expect(rm.map((e) => e.id)).toEqual(['a', 'c']);
     expect(rm.find((e) => e.id === 'c')!.tags).toEqual(['infra']);
     expect(applyTag(data.entities, new Set(['a']), '  ', 'add')).toEqual([]);
+  });
+
+  it('extracts custom attribute columns, groups by type/tag, parses saved views, and exports CSV/XLSX', async () => {
+    const richData: ProjectData = {
+      ...data,
+      entities: [
+        ent('a', 'Alice', 'person', {
+          tags: ['vip'],
+          attributes: { country: 'UA', phone: '+380 44 123 4567', photo: 'data:image/png;base64,AAAA' },
+        }),
+        ent('b', 'Bob', 'person', {
+          attributes: { country: 'GB', handle: '@bob_osint', danger: '=CMD("calc")' },
+        }),
+        ent('c', 'acme.test', 'domain', {
+          tags: ['vip', 'infra'],
+          attributes: { registrar: 'Namecheap' },
+        }),
+      ],
+    };
+    const richRows = buildRecords(richData);
+    expect(allAttributeKeys(richRows)).toEqual(['country', 'danger', 'handle', 'phone', 'registrar']);
+    expect(sortRecords(richRows, 'attr:country', 'asc').map((r) => r.id)).toEqual(['b', 'a', 'c']);
+    expect(filterRecords(richRows, { ...NO_RECORD_FILTER, query: 'namecheap' }).map((r) => r.id)).toEqual(['c']);
+
+    const byType = groupRecords(richRows, 'type');
+    expect(byType.map((g) => [g.key, g.rows.length])).toEqual([
+      ['person', 2],
+      ['domain', 1],
+    ]);
+    const byTag = groupRecords(richRows, 'tag');
+    expect(byTag.map((g) => [g.key, g.rows.map((r) => r.id)])).toEqual([
+      ['vip', ['a', 'c']],
+      ['infra', ['c']],
+      ['__untagged__', ['b']],
+    ]);
+
+    const parsedViews = parseSavedRecordViews([
+      {
+        id: 'v1',
+        name: ' Telecom Contacts ',
+        filter: { query: 'ua', type: 'person', tag: 'vip', links: 'unsourced' },
+        columns: { builtin: ['type', 'links', 'bogus'], attributes: ['country', 'phone'] },
+        groupBy: 'tag',
+        sort: { key: 'attr:country', dir: 'desc' },
+        view: 'cards',
+      },
+      { id: 'bad', name: '   ' },
+    ]);
+    expect(parsedViews).toHaveLength(1);
+    expect(parsedViews[0]).toMatchObject({
+      name: 'Telecom Contacts',
+      groupBy: 'tag',
+      view: 'cards',
+      columns: { builtin: ['type', 'links'], attributes: ['country', 'phone'] },
+      sort: { key: 'attr:country', dir: 'desc' },
+    });
+
+    const cols = { builtin: DEFAULT_RECORD_COLUMNS.builtin, attributes: ['phone', 'handle', 'danger'] };
+    const csv = recordsToCsv(richRows, cols);
+    expect(csv.startsWith('\uFEFFID,Name,Aliases,Type,Links,Unsourced Links,Best Rating,Updated At,phone,handle,danger,Tags\r\n')).toBe(true);
+    // Preserves +380 phones and @handles without prefixing apostrophes, while neutralizing `=CMD(...)`
+    expect(csv).toContain('+380 44 123 4567');
+    expect(csv).toContain('@bob_osint');
+    expect(csv).toContain('\'=CMD(""calc"")');
+
+    expect([excelColumnName(0), excelColumnName(25), excelColumnName(26)]).toEqual(['A', 'Z', 'AA']);
+    const xlsxBytes = await recordsToXlsx(richRows, cols, 'Case: Records / Test');
+    const zip = await JSZip.loadAsync(xlsxBytes);
+    const workbookXml = await zip.file('xl/workbook.xml')!.async('string');
+    const sheetXml = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    expect(workbookXml).toContain('Case  Records   Test');
+    expect(sheetXml).toContain('Alice');
+    expect(sheetXml).toContain('+380 44 123 4567');
+    expect(sheetXml).toContain('&apos;=CMD(&quot;calc&quot;)');
   });
 });
 

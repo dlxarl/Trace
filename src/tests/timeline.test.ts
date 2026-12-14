@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildTimeline } from '../features/timeline/buildTimeline';
+import { asOfDateForPeriod, buildTimeline, buildTimelineTicks, timelineTags, type PeriodItem } from '../features/timeline/buildTimeline';
 import { parsePartialDate } from '../types';
 import { parseRelationshipFile, serializeRelationshipFile } from '../services/markdownParser';
 import { buildReportModel, renderReportMarkdown } from '../services/report/buildReport';
@@ -65,6 +65,49 @@ describe('timeline', () => {
     const t = buildTimeline({ ...d, relationships: d.relationships.map((r) => ({ ...r, valid_from: undefined, valid_to: undefined })), sources: [] });
     expect(t.items).toEqual([]);
     expect(t.max).toBeGreaterThan(t.min);
+  });
+
+  it('filters by status, tag and date range, builds zoom ticks, and picks valid As-of dates on bar click', () => {
+    const d = data();
+    d.relationships[0] = { ...d.relationships[0], status: 'confirmed', valid_from: '2020-03', valid_to: '2022-06' };
+    d.relationships[1] = {
+      ...d.relationships[1],
+      status: 'candidate',
+      valid_from: '2018-05',
+      extraFrontmatter: { tags: ['mcp'] },
+    };
+    d.relationships[2] = { ...d.relationships[2], status: 'rejected', valid_to: '2019-01' };
+
+    expect(timelineTags(d)).toContain('mcp');
+
+    const byStatus = buildTimeline(d, { status: 'candidate', includeSources: false });
+    expect(byStatus.items.map((i) => i.id)).toEqual(['r2']);
+
+    const byTag = buildTimeline(d, { tag: 'mcp', includeSources: false });
+    expect(byTag.items.map((i) => i.id)).toEqual(['r2']);
+
+    const byRange = buildTimeline(d, {
+      fromDate: '2020-01',
+      toDate: '2021-12',
+      includeSources: false,
+      now: Date.UTC(2026, 10, 13),
+    });
+    expect(byRange.items.map((i) => i.id)).toEqual(['r1', 'r2'].sort((a, b) => (a === 'r2' ? -1 : 1)));
+    expect(byRange.min).toBe(Date.UTC(2020, 0, 1));
+
+    // Adaptive ticks move from years -> months -> days as span narrows or zoom increases
+    expect(buildTimelineTicks(Date.UTC(2018, 0, 1), Date.UTC(2026, 0, 1), 6)[0].label).toMatch(/^\d{4}$/);
+    expect(buildTimelineTicks(Date.UTC(2021, 0, 1), Date.UTC(2021, 10, 1), 6)[0].label).toMatch(/^\d{4}-\d{2}$/);
+    expect(buildTimelineTicks(Date.UTC(2021, 2, 1), Date.UTC(2021, 2, 20), 6)[0].label).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+    // Clicking anywhere along a period bar picks an ISO date where activeAt(rel, date) holds
+    const r1Item = byRange.items.find((i): i is PeriodItem => i.kind === 'period' && i.id === 'r1')!;
+    for (const ratio of [undefined, 0, 0.5, 1]) {
+      const pickedIso = asOfDateForPeriod(r1Item, ratio, byRange);
+      expect(activeAt(d.relationships[0], pickedIso)).toBe(true);
+    }
+    // Only 2020-01…2021-12 is drawn, so the right edge of the bar is the end of 2021, not June 2022.
+    expect(asOfDateForPeriod(r1Item, 1, byRange)).toBe('2021-12-31');
   });
 });
 

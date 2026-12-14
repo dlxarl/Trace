@@ -159,6 +159,9 @@ export function App() {
   const prefs = usePreferences();
   /** Tool or sub-panel (e.g. AI proposals) to show in the Tools tab. */
   const [toolRequest, setToolRequest] = useState<ToolLaunchRequest | undefined>(undefined);
+  /** Temporal "As of" jump requested from Timeline bar click. */
+  const [graphAsOfRequest, setGraphAsOfRequest] = useState<{ date: string; at: number } | undefined>(undefined);
+  const clearGraphAsOfRequest = useCallback(() => setGraphAsOfRequest(undefined), []);
   const [mergeEntityId, setMergeEntityId] = useState<string | null>(null);
   const [mergePreselect, setMergePreselect] = useState<string[]>([]);
 
@@ -1490,6 +1493,8 @@ export function App() {
                     setToolRequest({ toolId, entityIds, at: Date.now() });
                     openTab('tools', undefined, 'Tools');
                   }}
+                  asOfRequest={graphAsOfRequest}
+                  onAsOfRequestHandled={clearGraphAsOfRequest}
                   activeRunningTransformId={activeRunningTransformId}
                 />
               )}
@@ -1673,6 +1678,12 @@ export function App() {
                   projectData={projectData}
                   onOpenRelationship={openRelationshipTab}
                   onOpenSource={openSourceTab}
+                  onOpenGraphAsOf={(date, relationshipId) => {
+                    selectRelationship(relationshipId);
+                    setGraphAsOfRequest({ date, at: Date.now() });
+                    openTab('graph', undefined, 'Interactive Graph');
+                    showToast(`Showing Graph as of ${date}`);
+                  }}
                 />
               )}
 

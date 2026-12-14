@@ -17,6 +17,7 @@ export interface PageCapture {
   screenshot?: Buffer;
   pdf?: Buffer;
   mhtml?: Buffer;
+  text?: Buffer;
   warnings: string[];
 }
 
@@ -88,6 +89,17 @@ export async function capturePage(rawUrl: string, opts: { proxyRules?: string } 
     await sleep(SETTLE_MS);
 
     const result: PageCapture = { finalUrl: wc.getURL(), title: wc.getTitle(), warnings };
+
+    try {
+      const domText = await wc.executeJavaScript(
+        'String((document.body && document.body.innerText) || (document.documentElement && document.documentElement.innerText) || "").trim().slice(0, 120000)',
+      );
+      if (typeof domText === 'string' && domText.length > 0) {
+        result.text = Buffer.from(domText, 'utf-8');
+      }
+    } catch {
+      /* non-HTML or restricted document */
+    }
 
     try {
       const full = await wc.executeJavaScript(

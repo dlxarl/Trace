@@ -99,6 +99,8 @@ declare global {
         open: (projectId: string, sourceId: string, captureId: string, name?: string) => Promise<{ ok: boolean; error?: string }>;
         exportFiles: (projectId: string) => Promise<{ ok: true; files: { path: string; data: Uint8Array }[] } | { ok: false; error: string }>;
         importFiles: (projectId: string, files: { path: string; data: Uint8Array }[]) => Promise<{ ok: true; written: number; rejected: number } | { ok: false; error: string }>;
+        ocr?: (projectId: string, sourceId: string, captureId: string) => Promise<{ ok: true; text: string; engine: string } | { ok: false; error: string }>;
+        captureTexts?: (projectId: string) => Promise<Record<string, string>>;
       };
       vault?: {
         lock: (id: string, pass: string) => Promise<{ ok: true; files: number } | { ok: false; error: string }>;
@@ -255,12 +257,16 @@ export class ElectronStorageAdapter implements IStorageService {
       notes,
     };
 
-    // Lazily populate SQLite search index in the background without blocking UI
+    // Populate in-memory search index right away, then upgrade to SQLite + captured/OCR page text in the background
+    sqliteIndexService.rebuildIndex(projectData);
     setTimeout(() => {
-      sqliteIndexService.init().then(() => {
-        sqliteIndexService.rebuildIndex(projectData);
-      }).catch(() => {});
-    }, 1500);
+      // Neither step re-indexes `projectData`: by now the case may have been edited.
+      sqliteIndexService.initAndSync().catch(() => {});
+      this.api.evidence
+        ?.captureTexts?.(id)
+        .then((texts) => sqliteIndexService.setSourceCaptureTexts(id, texts))
+        .catch(() => {});
+    }, 300);
 
     return projectData;
   }
@@ -343,7 +349,9 @@ export class ElectronStorageAdapter implements IStorageService {
   async rebuildIndex(projectId: string): Promise<void> {
     const data = await this.getProject(projectId);
     if (!data) return;
-    await sqliteIndexService.rebuildIndex(data);
+    await sqliteIndexService.init();
+    const captureTexts = (await this.api.evidence?.captureTexts?.(projectId).catch(() => ({}))) ?? {};
+    sqliteIndexService.rebuildIndex(data, captureTexts);
   }
 
   async exportProjectZip(projectId: string): Promise<Blob> {

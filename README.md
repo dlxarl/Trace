@@ -52,13 +52,13 @@ A four-step welcome tour runs on first launch (<kbd>⌘K</kbd> → *tour* to rep
 - Multi-select, shortest path, collapse leaf entities, size by connections, filter by entity type and verification status, **As of date** (show the graph as it was on a day; undated links stay), find-in-graph.
 - **Connect mode** (hold <kbd>C</kbd> or <kbd>⌥</kbd>, drag between nodes), entity palette (drag a type onto the canvas), `[[Entity]]` mentions in notes drawn as dotted links.
 
-**Records** — every entity as a sortable table or as cards. Filter by name, alias, tag, type and link state (no links, links without a source); columns show link count, links without a source and the best Admiralty rating behind the entity's links. Select rows to add or remove a tag, merge, or delete.
+**Records** — every entity as a sortable table or as cards. Filter by name, alias, tag, attribute, type and link state (no links, links without a source); group by entity type or tag; pick visible built-in and custom attribute columns; save named views per case; and export visible or selected rows to **CSV** or **XLSX**. Select rows to add or remove a tag, run an OSINT tool in batch, merge, or delete.
 
-**Timeline** — relationships can have *From* / *Until* dates (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`; empty end = ongoing). The Timeline draws them as bars coloured by verification status, with source dates as markers and a per-entity filter.
+**Timeline** — relationships can have *From* / *Until* dates (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`; empty end = ongoing). The Timeline draws them on a zoomable axis (`100%`–`1600%`, adaptive year/month/day ticks) coloured by verification status, with source dates as markers, filters for status, tag, entity and date range, and one-click period bar jumps into the **Graph “As of”** that date.
 
 **Merge duplicates** — **Merge…** (entity editor, or Records) combines records of the same person, company or asset: names become aliases, relationships move to the entity you keep, duplicate relationships fold together with all their evidence and the stronger status, `[[links]]` in notes follow, conflicting attribute values are kept in the entity's notes, and the merge is recorded in `merged_from`. The dialog previews every change and suggests likely duplicates; on desktop a named version is saved first.
 
-**Search** — local SQLite FTS5 over names, aliases, attributes, tags, relationships and Markdown bodies, with filters for entities, links, sources and notes, entity type and link status, and **saved searches** per case.
+**Search** — local SQLite search over names, aliases, attributes, tags, relationships, Markdown bodies, preserved page captures (`page.mhtml` / `page.txt`) and offline **OCR** text, with inline `type:`, `tag:` and `status:` operators, match highlighting, kind/type/status filters, and **saved searches** per case.
 
 **Scratchpad** — a floating pad for quick captures. It is stored *inside the case* as the note “scratchpad”, so history, backups and encryption cover it. **Find entities** sends its text to the normal import review.
 

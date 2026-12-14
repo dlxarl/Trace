@@ -9,6 +9,7 @@ import { readImportSelection } from './caseFiles';
 import { CloudFilesError, createCaseQueue, ensureLocal, exists, listCases, readCase, readText, waitingReads } from './caseReader';
 import { detectCloudService } from './cloudStorage';
 import { capturePage } from './capturePage';
+import { ocrEvidenceCapture, readProjectCaptureTexts, runOfflineOcr, saveOcrText } from './captureText';
 import { evidencePath, importEvidenceFiles, listEvidenceFiles, verifyCapture, writeCapture } from './evidenceStore';
 import { collectUsage, removeProjectDir, type RemoveMode } from './diskUsage';
 import { createCaseSafety, normaliseBackupSettings, rewriteProjectIdentity, type CaseSafety } from './caseSafety';
@@ -718,11 +719,26 @@ function setupIpcHandlers() {
       if (!proxy && networkSettings().mode === 'custom') throw new Error('The proxy address in Settings is not valid. Fix it or turn the proxy off.');
       netLog.add({ kind: 'capture', target: logTarget(String(req.url)), via: viaLabel() });
       const page = await capturePage(String(req.url), { proxyRules: proxy ? chromiumProxyRules(proxy) : undefined });
+      let ocrBuf: Buffer | undefined;
+      if (page.screenshot && (!page.text || page.text.length < 200)) {
+        const tmpImg = path.join(app.getPath('temp'), `trace-ocr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.png`);
+        try {
+          await fs.promises.writeFile(tmpImg, page.screenshot);
+          const ocrRes = await runOfflineOcr(tmpImg, app.getPreferredSystemLanguages());
+          if (ocrRes.ok && ocrRes.text) ocrBuf = Buffer.from(ocrRes.text, 'utf-8');
+        } catch {
+          /* optional automatic OCR */
+        } finally {
+          await fs.promises.unlink(tmpImg).catch(() => {});
+        }
+      }
+      // Loading and OCR take a while; a case locked or removed meanwhile must not be recreated.
+      if (!fs.existsSync(path.join(projDir, 'project.md'))) throw new Error('The case was locked or removed during the capture.');
       const capture = writeCapture(
         projDir,
         String(req.sourceId),
         { url: String(req.url), final_url: page.finalUrl, title: page.title, tool: `TRACE ${app.getVersion()}` },
-        { screenshot: page.screenshot, pdf: page.pdf, mhtml: page.mhtml },
+        { screenshot: page.screenshot, pdf: page.pdf, mhtml: page.mhtml, text: page.text, ocr: ocrBuf },
       );
       return { ok: true, capture, warnings: page.warnings };
     } catch (err: any) {
@@ -762,6 +778,28 @@ function setupIpcHandlers() {
       return { ok: true, files: listEvidenceFiles(getProjectDir(projectId)).map((f) => ({ path: f.path, data: new Uint8Array(f.data) })) };
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Could not read evidence' };
+    }
+  });
+  ipcMain.handle('evidence:ocr', async (_, req: { projectId: string; sourceId: string; captureId: string }) => {
+    try {
+      const id = String(req.projectId || '');
+      const dir = getProjectDir(id);
+      await ensureLocal(evidencePath(dir, String(req.sourceId), String(req.captureId)));
+      // Recognition takes seconds, so only the short write waits in line with saves.
+      const res = await ocrEvidenceCapture(dir, String(req.sourceId), String(req.captureId), app.getPreferredSystemLanguages());
+      if (res.ok) await caseQueue.run(id, () => saveOcrText(dir, String(req.sourceId), String(req.captureId), res.text));
+      return res;
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'OCR failed' };
+    }
+  });
+  ipcMain.handle('evidence:captureTexts', async (_, projectId: string) => {
+    try {
+      const id = String(projectId || '');
+      const dir = getProjectDir(id);
+      return await readProjectCaptureTexts(dir); // read only, so it must not hold up saves
+    } catch {
+      return {};
     }
   });
 

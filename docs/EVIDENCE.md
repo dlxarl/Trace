@@ -9,6 +9,8 @@ Pages change and disappear. In the desktop app, a source with an http(s) URL has
 | `screenshot.png` | Full-page screenshot (up to 12,000 px tall) |
 | `page.pdf` | Print of the page with backgrounds |
 | `page.mhtml` | Complete web archive of the page with its resources |
+| `page.txt` | Visible text of the page, used by search |
+| `ocr.txt` | Text recognised in the screenshot, when the page itself has almost no text |
 | `capture.json` | Manifest: URL, final URL after redirects, title, time (UTC), SHA-256 of each file |
 
 Files are written to `<case>/evidence/<source-id>/<capture-id>/`, where the capture id is a UTC timestamp such as `20261113T104500Z`. Existing evidence is never overwritten; a new capture always gets a new folder.
@@ -23,6 +25,12 @@ The page is opened in a separate hidden window that is sandboxed, has no access 
 
 Pages behind a login cannot be captured this way; attach your own screenshot to the case folder instead.
 
+### Searching captures
+
+Search looks inside captured pages: `page.txt`, or the text of `page.mhtml` for captures made before it existed. **OCR** on a capture recognises the text in its screenshot and makes it searchable too. It runs on your computer with Apple Vision on a Mac that has Apple's command line tools, otherwise with [Tesseract](https://github.com/tesseract-ocr/tesseract) if installed (in your system languages plus English, as far as their language data is installed). The result is kept in `<case>/.trace/ocr/`; the preserved files do not change.
+
+Captures that exist only in the cloud are not downloaded just for search, so their text is found only once the files are on this computer.
+
 ### Archives
 
 **Find in Wayback** looks up the closest snapshot on archive.org and fills in the *Archived copy* field; **Save page now** opens archive.org's own save page. Both send the URL to archive.org and run only when you click them. Only `web.archive.org` links are accepted from the lookup.
@@ -30,7 +38,7 @@ Pages behind a login cannot be captured this way; attach your own screenshot to 
 ### Export and import
 
 - **Export .zip** includes the `evidence/` folder (up to 500 MB).
-- **Import** from a .zip restores the records and hashes but not yet the evidence files; copy the `evidence/` folder into the imported case by hand, then use Verify. Moving or importing a whole case *folder* on disk keeps everything.
+- **Import** from a .zip restores the records, the hashes and, in the desktop app, the evidence files (see below). Moving or importing a whole case *folder* on disk keeps everything.
 
 ## Source ratings (Admiralty code)
 
@@ -59,4 +67,4 @@ All text is escaped; only http(s) links are clickable. The PDF is rendered in a 
 
 ## Moving a case with its evidence
 
-Exporting a case as a `.zip` includes `evidence/`. **Importing that .zip in the desktop app restores the preserved files** next to the case (only files named `screenshot.png`, `page.pdf`, `page.mhtml` or `capture.json` inside `evidence/<source>/<capture>/` are accepted, and an existing file is never overwritten). The recorded SHA-256 hashes then verify again with **Verify**. Importing in the browser build keeps the hashes but not the files.
+Exporting a case as a `.zip` includes `evidence/`. **Importing that .zip in the desktop app restores the preserved files** next to the case (only files named `screenshot.png`, `page.pdf`, `page.mhtml`, `page.txt`, `ocr.txt` or `capture.json` inside `evidence/<source>/<capture>/` are accepted, and an existing file is never overwritten). The recorded SHA-256 hashes then verify again with **Verify**. Importing in the browser build keeps the hashes but not the files.
