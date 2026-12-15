@@ -76,6 +76,8 @@ declare global {
       saveGraphLayout: (projectId: string, layout: GraphLayout) => Promise<void>;
       openInExplorer: (projectId?: string) => Promise<boolean>;
       onStorageChange: (callback: (event: StorageChangeEvent) => void) => () => void;
+      /** Called before the window closes: save, then return how many edits are still unsaved. */
+      onSaveBeforeClose?: (save: () => Promise<number>) => () => void;
       selectDirectory: () => Promise<string | null>;
       sendApiRequest?: (req: {
         url: string;

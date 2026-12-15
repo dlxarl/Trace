@@ -4,37 +4,48 @@
  */
 import { useSyncExternalStore } from 'react';
 
+interface SaveState {
+  /** Why the last attempt failed. */
+  error: string | null;
+  /** A required field is empty or wrong, so it cannot be saved yet. */
+  blocked: boolean;
+}
+
 interface Snapshot {
+  /** Records with unsaved edits. */
   dirty: number;
+  blocked: number;
+  failed: number;
+  error: string | null;
   lastSavedAt: number | null;
 }
 
-const dirtyIds = new Set<string>();
+const unsaved = new Map<string, SaveState>();
 let lastSavedAt: number | null = null;
-let snap: Snapshot = { dirty: 0, lastSavedAt: null };
+const EMPTY: Snapshot = { dirty: 0, blocked: 0, failed: 0, error: null, lastSavedAt: null };
+let snap: Snapshot = EMPTY;
 const listeners = new Set<() => void>();
 
 function publish() {
-  snap = { dirty: dirtyIds.size, lastSavedAt };
+  const states = [...unsaved.values()];
+  const failed = states.filter((s) => s.error);
+  snap = { dirty: states.length, blocked: states.filter((s) => s.blocked).length, failed: failed.length, error: failed[0]?.error ?? null, lastSavedAt };
   listeners.forEach((l) => l());
 }
 
-export function setDirty(id: string, dirty: boolean) {
-  const had = dirtyIds.has(id);
-  if (dirty === had) return;
-  if (dirty) dirtyIds.add(id);
-  else dirtyIds.delete(id);
+export function setSaveState(id: string, state: SaveState) {
+  const had = unsaved.get(id);
+  if (had && had.error === state.error && had.blocked === state.blocked) return;
+  unsaved.set(id, state);
   publish();
+}
+
+export function clearSaveState(id: string) {
+  if (unsaved.delete(id)) publish();
 }
 
 export function markSaved(now = Date.now()) {
   lastSavedAt = now;
-  publish();
-}
-
-export function resetSaveStatus() {
-  dirtyIds.clear();
-  lastSavedAt = null;
   publish();
 }
 
@@ -49,9 +60,14 @@ export function useSaveStatus(): Snapshot {
   );
 }
 
-/** Text for the current state; `null` when there is nothing to say. */
-export function describeSave(s: Snapshot, autosave: boolean, now = Date.now()): { tone: 'dirty' | 'saved' | 'idle'; text: string } {
-  if (s.dirty > 0) return { tone: 'dirty', text: autosave ? 'Saving…' : s.dirty > 1 ? `${s.dirty} unsaved changes` : 'Unsaved changes' };
+/** Text for the current state. `action` is what a click on it does. */
+export function describeSave(s: Snapshot, autosave: boolean, now = Date.now()): { tone: 'failed' | 'dirty' | 'saved' | 'idle'; text: string; action?: 'retry' | 'save' } {
+  if (s.failed > 0) return { tone: 'failed', text: 'Not saved · Retry', action: 'retry' };
+  if (s.dirty > 0) {
+    if (s.blocked === s.dirty) return { tone: 'dirty', text: 'Not saved: check the required fields' };
+    if (autosave) return { tone: 'dirty', text: 'Saving…' };
+    return { tone: 'dirty', text: s.dirty > 1 ? `${s.dirty} unsaved changes` : 'Unsaved changes', action: 'save' };
+  }
   if (s.lastSavedAt) {
     const ago = now - s.lastSavedAt;
     if (ago < 5000) return { tone: 'saved', text: 'Saved' };

@@ -1,3 +1,4 @@
+import { GetDesktopApp } from '@/components/common/DesktopApp';
 import React from 'react';
 import { Bot, RefreshCw, Sparkles } from 'lucide-react';
 import { CodeBlock } from '@/components/common/CodeBlock';
@@ -66,7 +67,10 @@ export const McpPanel: React.FC<{
       </div>
 
       {!available ? (
-        <Notice>The MCP server is available in the desktop app.</Notice>
+        <>
+          <Notice>The MCP server is available in the desktop app.</Notice>
+          <GetDesktopApp className="self-start" />
+        </>
       ) : (
         mcp && (
           <>

@@ -2,7 +2,7 @@
  * Document tabs: preview tabs that the next opened record replaces (as in VS Code),
  * pinned tabs kept on the left, and dirty flags while editing.
  */
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Tab, TabType } from '@/types';
 
 export function useTabs(onOpenRecord?: (type: 'entity' | 'relationship', id: string) => void) {
@@ -146,13 +146,12 @@ export function useTabs(onOpenRecord?: (type: 'entity' | 'relationship', id: str
     setActiveTabId(tabId);
   };
 
-  const setTabDirty = (tabId: string, isDirty: boolean) => {
+  /** Marks the tabs that have unsaved edits. Such a tab is no longer a preview. */
+  const markDirtyTabs = useCallback((isDirty: (tab: Tab) => boolean) => {
     setTabs((prev) =>
-      prev.map((t) =>
-        t.id === tabId ? { ...t, isDirty, isPreview: isDirty ? false : t.isPreview } : t
-      )
+      prev.some((t) => !!t.isDirty !== isDirty(t)) ? prev.map((t) => (isDirty(t) ? { ...t, isDirty: true, isPreview: false } : { ...t, isDirty: false })) : prev,
     );
-  };
+  }, []);
 
   /** Keeps an open tab's title in step with the record it shows. */
   const renameTab = (tabId: string, title: string) =>
@@ -168,7 +167,7 @@ export function useTabs(onOpenRecord?: (type: 'entity' | 'relationship', id: str
     togglePinTab,
     closeOtherTabs,
     closeTabsToRight,
-    setTabDirty,
+    markDirtyTabs,
     renameTab,
   };
 }

@@ -17,6 +17,8 @@ export interface ReleaseInfo {
   notes: string; // markdown body
   publishedAt: string;
   prerelease: boolean;
+  /** Files of the release; only addresses inside this repository's releases. */
+  assets?: { name: string; url: string }[];
 }
 
 export type UpdateCheckResult =
@@ -37,6 +39,21 @@ function safeReleaseUrl(raw: unknown, tag: string): string {
     }
   }
   return `${RELEASES_PAGE_URL}/tag/${encodeURIComponent(tag)}`;
+}
+
+function releaseAssets(raw: unknown): { name: string; url: string }[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((a: { name?: unknown; browser_download_url?: unknown; state?: unknown } | null) => {
+    if (!a || typeof a.name !== 'string' || typeof a.browser_download_url !== 'string') return [];
+    if (a.state !== undefined && a.state !== 'uploaded') return []; // still being uploaded
+    try {
+      const u = new URL(a.browser_download_url);
+      const ok = u.protocol === 'https:' && u.hostname === 'github.com' && u.pathname.startsWith(`/${RELEASES_REPO}/releases/download/`);
+      return ok ? [{ name: a.name, url: u.toString() }] : [];
+    } catch {
+      return [];
+    }
+  });
 }
 
 /**
@@ -62,6 +79,7 @@ export function pickLatestRelease(payload: unknown): ReleaseInfo | null {
       notes: typeof rel.body === 'string' ? rel.body : '',
       publishedAt: typeof rel.published_at === 'string' ? rel.published_at : '',
       prerelease: rel.prerelease === true || parsed.prerelease.length > 0,
+      assets: releaseAssets(rel.assets),
     };
     if (!best || compareSemver(version, best.version) > 0) best = info;
   }

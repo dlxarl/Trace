@@ -1,6 +1,7 @@
 import React from 'react';
 import { EditorLayout, Field, FieldGrid, FormSection } from '@/components/common/EditorForm';
 import { useEditorDraft } from '@/hooks/useEditorDraft';
+import { draftKey } from '@/services/drafts';
 import {
   ProjectData,
   Relationship,
@@ -19,7 +20,10 @@ import { Select } from '@/components/common/Select';
 interface RelationshipEditorProps {
   relationship: Relationship;
   projectData: ProjectData;
-  onSave: (rel: Relationship, opts?: { auto?: boolean }) => void;
+  /** Rejects when the record was not written. */
+  onSave: (rel: Relationship, opts: { auto: boolean }) => Promise<void>;
+  /** The record as stored now; null when it was deleted. */
+  onLoad: () => Promise<Relationship | null>;
   onDelete: (relId: string) => void;
   onOpenEntity: (entityId: string) => void;
   onOpenSource: (sourceId: string) => void;
@@ -49,13 +53,16 @@ export const RelationshipEditor: React.FC<RelationshipEditorProps> = ({
   relationship,
   projectData,
   onSave,
+  onLoad,
   onDelete,
   onOpenEntity,
   onOpenSource,
   onShowInGraph,
 }) => {
   const { draft, isDirty, canSave, update, save } = useEditorDraft(relationship, {
+    draftKey: draftKey(projectData.project.id, 'relationship', relationship.id),
     onSave,
+    load: onLoad,
     prepare: (d) => {
       if (!d.source_entity || !d.target_entity || !d.type.trim()) return null;
       // An invalid date would be dropped on the next load, so it must be fixed first.

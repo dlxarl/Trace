@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useState } from 'react';
 import { ExternalLink, Maximize2, Minimize2, NotebookPen, ScanText, X } from 'lucide-react';
 import type { Note } from '@/types';
 import { useScratchText } from '@/hooks/useScratchText';
+import { draftKey } from '@/services/drafts';
 import { currentPlatform } from '@/utils/fileManager';
 
 // Loaded when the scratchpad is first opened, so the editor does not slow down the start.
@@ -35,8 +36,8 @@ export const Scratchpad: React.FC<Props> = (props) => {
   return <ScratchpadPanel key={props.projectId} {...props} view={view} setView={setView} />;
 };
 
-const ScratchpadPanel: React.FC<Props & { view: View; setView: (v: View) => void }> = ({ notes, onSave, onExtract, onOpenAsNote, onOpenWikilink, view, setView }) => {
-  const { text, change, flush } = useScratchText(scratchText(notes), onSave);
+const ScratchpadPanel: React.FC<Props & { view: View; setView: (v: View) => void }> = ({ projectId, notes, onSave, onExtract, onOpenAsNote, onOpenWikilink, view, setView }) => {
+  const { text, change, flush } = useScratchText(draftKey(projectId, 'scratchpad', SCRATCH_ID), scratchText(notes), onSave);
   const full = view === 'full';
   const lines = countLines(text);
   const shortcut = currentPlatform() === 'darwin' ? '⌘⇧F' : 'Ctrl+Shift+F';

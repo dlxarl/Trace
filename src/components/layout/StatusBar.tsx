@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { describeSave, useSaveStatus } from '@/services/saveStatus';
+import { drafts } from '@/services/drafts';
 import { usePreferences } from '@/services/preferences';
 import { ProjectData } from '@/types';
 import { getEntityTypeColor, getEntityTypeLabel } from '@/components/common/EntityIcon';
@@ -14,6 +15,8 @@ interface StatusBarProps {
   isLoading: boolean;
   message?: string | null;
 }
+
+const SAVE_COLOR = { failed: 'text-rose-400', dirty: 'text-amber-400', saved: 'text-emerald-400', idle: 'text-zinc-500' };
 
 /** Bottom status bar: investigation metrics, current selection, storage. */
 export const StatusBar: React.FC<StatusBarProps> = ({
@@ -68,9 +71,15 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <span>{rel.status}</span>
         </Cell>
       )}
-      <Cell title={autosave ? 'Autosave is on (Settings → General)' : 'Autosave is off: use the Save button'}>
-        <span className={`font-sans ${save.tone === 'dirty' ? 'text-amber-400' : save.tone === 'saved' ? 'text-emerald-400' : 'text-zinc-500'}`} role="status" aria-live="polite">
-          {save.text}
+      <Cell title={saveSnap.error ?? (save.action === 'save' ? 'Save all changes' : autosave ? 'Autosave is on (Settings → General)' : 'Autosave is off: use the Save button')}>
+        <span className={`font-sans ${SAVE_COLOR[save.tone]}`} role="status" aria-live="polite">
+          {save.action ? (
+            <button type="button" className="hover:underline" onClick={() => void drafts.flush({ all: true })}>
+              {save.text}
+            </button>
+          ) : (
+            save.text
+          )}
         </span>
       </Cell>
       <Cell title="Where cases are stored">{!isDesktop ? 'browser storage' : cloudService ? `cloud (${cloudService})` : 'on this computer'}</Cell>

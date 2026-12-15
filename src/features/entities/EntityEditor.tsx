@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { ChipInput, EditorLayout, Field, FieldGrid, FormSection } from '@/components/common/EditorForm';
 import { useEditorDraft } from '@/hooks/useEditorDraft';
+import { draftKey } from '@/services/drafts';
 import { ATTRIBUTE_PRESETS, isEditableValue, isLocationKey, isPhotoKey, keepValueTypes } from './attributes';
 import {
   Entity,
@@ -18,31 +19,34 @@ import { Select } from '@/components/common/Select';
 interface EntityEditorProps {
   entity: Entity;
   projectData: ProjectData;
-  onSave: (entity: Entity, opts?: { auto?: boolean }) => void;
+  /** Rejects when the record was not written. */
+  onSave: (entity: Entity, opts: { auto: boolean }) => Promise<void>;
+  /** The record as stored now; null when it was deleted. */
+  onLoad: () => Promise<Entity | null>;
   onDelete: (entityId: string) => void;
   onOpenEntity: (entityId: string) => void;
   onOpenRelationship: (relationshipId: string) => void;
   onCreateRelationship: (sourceId: string) => void;
   onShowInGraph: (entityId: string) => void;
   onMerge?: (entityId: string) => void;
-  onDirtyChange?: (isDirty: boolean) => void;
 }
 
 export const EntityEditor: React.FC<EntityEditorProps> = ({
   entity,
   projectData,
   onSave,
+  onLoad,
   onDelete,
   onOpenEntity,
   onOpenRelationship,
   onCreateRelationship,
   onShowInGraph,
   onMerge,
-  onDirtyChange,
 }) => {
   const { draft, isDirty, canSave, update, save } = useEditorDraft(entity, {
+    draftKey: draftKey(projectData.project.id, 'entity', entity.id),
     onSave,
-    onDirtyChange,
+    load: onLoad,
     prepare: (d) => (d.name.trim() ? { ...d, name: d.name.trim(), attributes: keepValueTypes(d.attributes, entity.attributes) } : null),
   });
   const [newKey, setNewKey] = useState('');

@@ -9,6 +9,7 @@ import {
   ProjectSummary,
   Relationship,
   RelationshipStatus,
+  Project,
   Source,
   Tab,
   Workspace,
@@ -54,6 +55,13 @@ import { MergeEntitiesModal } from '@/components/modals/MergeEntitiesModal';
 import { buildTemplateRecords, getTemplate } from '@/services/templates/caseTemplates';
 import { buildPaletteCommands } from '@/components/modals/paletteCommands';
 import { markSaved } from '@/services/saveStatus';
+import { drafts, draftKey } from '@/services/drafts';
+import { describeSaveError } from '@/services/saveErrors';
+import { useSaveOnLeave } from '@/hooks/useSaveOnLeave';
+import { useNotice } from '@/hooks/useNotice';
+import { DesktopAppBanner, DesktopAppDialog } from '@/components/common/DesktopApp';
+import { ErrorBoundary } from '@/components/common/ErrorBoundary';
+import { forgetGraphViews } from '@/features/graph/graphMemory';
 import { usePreferences, setPreferences } from '@/services/preferences';
 import { setThemeMode } from '@/services/theme';
 import { WelcomeTour, tourSeen } from '@/components/modals/WelcomeTour';
@@ -86,6 +94,9 @@ import {
   StickyNote,
 } from 'lucide-react';
 import saveAs from 'file-saver';
+
+/** Shown when an action would replace or move the case files while edits are still unsaved. */
+const UNSAVED_EDITS = 'Some changes are not saved yet. Save them first.';
 
 export function App() {
   const storage = getStorageService();
@@ -125,7 +136,7 @@ export function App() {
     togglePinTab,
     closeOtherTabs,
     closeTabsToRight,
-    setTabDirty,
+    markDirtyTabs,
     renameTab,
   } = useTabs((type, id) => (type === 'entity' ? selectEntity(id) : selectRelationship(id)));
 
@@ -157,6 +168,7 @@ export function App() {
   const [tourOpen, setTourOpen] = useState(false);
   const [vaultDialog, setVaultDialog] = useState<{ mode: 'lock' | 'unlock'; id: string; name: string } | null>(null);
   const prefs = usePreferences();
+  const { ask, noticeDialog } = useNotice();
   /** Tool or sub-panel (e.g. AI proposals) to show in the Tools tab. */
   const [toolRequest, setToolRequest] = useState<ToolLaunchRequest | undefined>(undefined);
   /** Temporal "As of" jump requested from Timeline bar click. */
@@ -635,6 +647,11 @@ export function App() {
   const handleChangeWorkingFolder = async () => {
     if (!storage.selectDirectory) return;
     try {
+      // Edits belong to the old folder: the same case id may exist in the new one.
+      if ((await drafts.flush()) > 0) {
+        showToast(UNSAVED_EDITS);
+        return;
+      }
       const selected = await storage.selectDirectory();
       if (!selected) return;
       const folderName = selected.split('/').filter(Boolean).pop() || selected;
@@ -805,15 +822,86 @@ export function App() {
     openTab('note', id, n ? n.title : id);
   };
 
-  // Entity Actions
-  const handleSaveEntity = async (entity: Entity, opts?: { auto?: boolean }) => {
-    if (!activeProjectId) return;
-    await storage.saveEntity(activeProjectId, entity);
-    renameTab(`tab-entity-${entity.id}`, entity.name);
-    const updated = await storage.getProject(activeProjectId);
-    setProjectData(updated);
+  // Saving from editors ------------------------------------------------------
+  // An editor may save after its case was left, so everything here goes by the case the
+  // record was opened in, never by the case that is open now.
+  const loadedCaseId = projectData?.project.id;
+  const dirtyTabs = useCallback(() => {
+    markDirtyTabs((t) => !!loadedCaseId && drafts.has(draftKey(loadedCaseId, t.type, t.targetId ?? loadedCaseId)));
+  }, [loadedCaseId, markDirtyTabs]);
+  useEffect(() => {
+    dirtyTabs();
+    return drafts.subscribe(dirtyTabs);
+  }, [dirtyTabs, activeTabId]);
+
+  useSaveOnLeave(storage.isDesktop());
+
+  // Changes made outside editors (graph, menus, dialogs): never fail without a word.
+  useEffect(() => {
+    const onRejection = (e: PromiseRejectionEvent) => {
+      if (e.reason instanceof CaseReadError || e.reason?.name === 'AbortError') return;
+      setToastMessage(`That did not work, the change may not be saved. ${describeSaveError(e.reason)}`);
+      setTimeout(() => setToastMessage(null), 8000);
+    };
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => window.removeEventListener('unhandledrejection', onRejection);
+  }, []);
+
+  // Turned on again: save what waited.
+  useEffect(() => {
+    if (prefs.autosave) void drafts.flush();
+  }, [prefs.autosave]);
+
+  /** After a write: shows the case as stored. `patch` is used when it cannot be read back. */
+  const afterSave = async (caseId: string, auto: boolean, tab: { id: string; title: string } | null, toast: string, patch: (data: ProjectData) => ProjectData) => {
+    const stored = await storage.getProject(caseId).catch(() => null);
+    if (activeProjectIdRef.current === caseId && tab) renameTab(tab.id, tab.title);
+    setProjectData((prev) => (prev?.project.id === caseId ? (stored ?? patch(prev)) : prev));
     markSaved();
-    if (!opts?.auto) showToast(`Entity "${entity.name}" saved`);
+    if (!auto) showToast(toast);
+  };
+  const replaceIn = <T extends { id: string }>(list: T[], record: T) => (list.some((x) => x.id === record.id) ? list.map((x) => (x.id === record.id ? record : x)) : [...list, record]);
+  /** The newest stored version of a record; null when it was deleted. */
+  const loadFrom = async <T extends { id: string }>(caseId: string, pick: (data: ProjectData) => T[], id: string): Promise<T | null> => {
+    const data = await storage.getProject(caseId);
+    if (!data) throw new Error('The case of this record cannot be opened.');
+    return pick(data).find((x) => x.id === id) ?? null;
+  };
+  // The version a restore replaces must include the last edits.
+  useEffect(() => {
+    if (historyOpen) void drafts.flush();
+  }, [historyOpen]);
+  /** Desktop: a version to go back to. False when it could not be saved and the user chose not to go on. */
+  const saveVersionFirst = async (caseId: string, label: string, goOn: string, reason?: 'import'): Promise<boolean> => {
+    const history = window.electronAPI?.history;
+    if (!history) return true;
+    await drafts.flush(); // the version should have the latest edits
+    try {
+      await history.snapshot(caseId, label, reason);
+      return true;
+    } catch (err) {
+      return ask({
+        title: 'No version was saved',
+        message: `Trace saves a version of the case before this step, but could not do it now. ${describeSaveError(err)}\n\nIf you go on, History will not have the current state.`,
+        confirmLabel: goOn,
+      });
+    }
+  };
+  const forgetDrafts = (caseId: string, kind: string, ids: string[]) => {
+    const keys = new Set(ids.map((id) => draftKey(caseId, kind, id)));
+    return drafts.discard((k) => keys.has(k));
+  };
+
+  const handleSaveProject = async (caseId: string, project: Project, { auto }: { auto: boolean }) => {
+    await storage.saveProject(project);
+    await afterSave(caseId, auto, null, 'Case brief saved', (d) => ({ ...d, project }));
+    setProjects((prev) => prev.map((p) => (p.id === caseId ? { ...p, name: project.name } : p)));
+  };
+
+  // Entity Actions
+  const handleSaveEntity = async (caseId: string, entity: Entity, { auto }: { auto: boolean }) => {
+    await storage.saveEntity(caseId, entity);
+    await afterSave(caseId, auto, { id: `tab-entity-${entity.id}`, title: entity.name }, `Entity "${entity.name}" saved`, (d) => ({ ...d, entities: replaceIn(d.entities, entity) }));
   };
 
   const handleDeleteEntity = (entityId: string) => {
@@ -838,6 +926,9 @@ export function App() {
           ? `Deleting this entity will also remove ${connectedRels.length} connected relationship record(s).`
           : undefined,
       onConfirm: async () => {
+        if (!(await saveVersionFirst(activeProjectId, `Before deleting “${name}”`, 'Delete anyway'))) return;
+        await forgetDrafts(activeProjectId, 'entity', [entityId]);
+        await forgetDrafts(activeProjectId, 'relationship', connectedRels.map((r) => r.id));
         await storage.deleteEntity(activeProjectId, entityId);
         const updated = await storage.getProject(activeProjectId);
         setProjectData(updated);
@@ -859,9 +950,11 @@ export function App() {
       title: 'Delete Entities',
       itemName: `${ids.length} entities`,
       filePaths: [...ids.slice(0, 8).map((id) => `projects/${activeProjectId}/entities/${id}.md`), ...(ids.length > 8 ? [`… and ${ids.length - 8} more entities`] : []), ...(rels.length ? [`${rels.length} connected relationship record(s)`] : [])],
-      warningMessage: rels.length > 0 ? `This also removes ${rels.length} connected relationship record(s).${storage.isDesktop() ? ' A version of the case is saved first, so it can be restored from History.' : ''}` : undefined,
+      warningMessage: rels.length > 0 ? `This also removes ${rels.length} connected relationship record(s).` : undefined,
       onConfirm: async () => {
-        await window.electronAPI?.history?.snapshot(activeProjectId, `Before deleting ${ids.length} entities`).catch(() => null);
+        if (!(await saveVersionFirst(activeProjectId, `Before deleting ${ids.length} entities`, 'Delete anyway'))) return;
+        await forgetDrafts(activeProjectId, 'entity', ids);
+        await forgetDrafts(activeProjectId, 'relationship', rels.map((r) => r.id));
         for (const id of ids) {
           await storage.deleteEntity(activeProjectId, id);
           closeTab(`tab-entity-${id}`);
@@ -882,14 +975,9 @@ export function App() {
   };
 
   // Relationship Actions
-  const handleSaveRelationship = async (rel: Relationship, opts?: { auto?: boolean }) => {
-    if (!activeProjectId) return;
-    await storage.saveRelationship(activeProjectId, rel);
-    renameTab(`tab-relationship-${rel.id}`, `Rel: ${rel.type}`);
-    const updated = await storage.getProject(activeProjectId);
-    setProjectData(updated);
-    markSaved();
-    if (!opts?.auto) showToast(`Relationship "${rel.type}" saved`);
+  const handleSaveRelationship = async (caseId: string, rel: Relationship, { auto }: { auto: boolean }) => {
+    await storage.saveRelationship(caseId, rel);
+    await afterSave(caseId, auto, { id: `tab-relationship-${rel.id}`, title: `Rel: ${rel.type}` }, `Relationship "${rel.type}" saved`, (d) => ({ ...d, relationships: replaceIn(d.relationships, rel) }));
   };
 
   /**
@@ -915,7 +1003,7 @@ export function App() {
       markSaved();
     } catch (err) {
       console.error('Inspector save failed:', err);
-      showToast('Could not save the change');
+      showToast(`Could not save the change. ${describeSaveError(err)}`);
       // Show what is really stored.
       setProjectData(await storage.getProject(projectId));
     }
@@ -980,6 +1068,8 @@ export function App() {
       itemName: name,
       filePaths: [`projects/${activeProjectId}/relationships/${relId}.md`],
       onConfirm: async () => {
+        if (!(await saveVersionFirst(activeProjectId, `Before deleting “${name}”`, 'Delete anyway'))) return;
+        await forgetDrafts(activeProjectId, 'relationship', [relId]);
         await storage.deleteRelationship(activeProjectId, relId);
         const updated = await storage.getProject(activeProjectId);
         setProjectData(updated);
@@ -991,14 +1081,9 @@ export function App() {
   };
 
   // Source Actions
-  const handleSaveSource = async (source: Source, opts?: { auto?: boolean }) => {
-    if (!activeProjectId) return;
-    await storage.saveSource(activeProjectId, source);
-    renameTab(`tab-source-${source.id}`, source.title);
-    const updated = await storage.getProject(activeProjectId);
-    setProjectData(updated);
-    markSaved();
-    if (!opts?.auto) showToast(`Source "${source.title}" saved`);
+  const handleSaveSource = async (caseId: string, source: Source, { auto }: { auto: boolean }) => {
+    await storage.saveSource(caseId, source);
+    await afterSave(caseId, auto, { id: `tab-source-${source.id}`, title: source.title }, `Source "${source.title}" saved`, (d) => ({ ...d, sources: replaceIn(d.sources, source) }));
   };
 
   const handleDeleteSource = (sourceId: string) => {
@@ -1014,6 +1099,8 @@ export function App() {
       warningMessage:
         'Any relationship records citing this source will have their evidence references updated.',
       onConfirm: async () => {
+        if (!(await saveVersionFirst(activeProjectId, `Before deleting “${name}”`, 'Delete anyway'))) return;
+        await forgetDrafts(activeProjectId, 'source', [sourceId]);
         await storage.deleteSource(activeProjectId, sourceId);
         const updated = await storage.getProject(activeProjectId);
         setProjectData(updated);
@@ -1024,14 +1111,9 @@ export function App() {
   };
 
   // Note Actions
-  const handleSaveNote = async (note: Note, opts?: { auto?: boolean }) => {
-    if (!activeProjectId) return;
-    await storage.saveNote(activeProjectId, note);
-    renameTab(`tab-note-${note.id}`, note.title);
-    const updated = await storage.getProject(activeProjectId);
-    setProjectData(updated);
-    markSaved();
-    if (!opts?.auto) showToast(`Note "${note.title}" saved`);
+  const handleSaveNote = async (caseId: string, note: Note, { auto }: { auto: boolean }) => {
+    await storage.saveNote(caseId, note);
+    await afterSave(caseId, auto, { id: `tab-note-${note.id}`, title: note.title }, `Note "${note.title}" saved`, (d) => ({ ...d, notes: replaceIn(d.notes, note) }));
   };
 
   const handleDeleteNote = (noteId: string) => {
@@ -1045,6 +1127,8 @@ export function App() {
       itemName: name,
       filePaths: [`projects/${activeProjectId}/notes/${noteId}.md`],
       onConfirm: async () => {
+        if (!(await saveVersionFirst(activeProjectId, `Before deleting “${name}”`, 'Delete anyway'))) return;
+        await forgetDrafts(activeProjectId, 'note', [noteId]);
         await storage.deleteNote(activeProjectId, noteId);
         const updated = await storage.getProject(activeProjectId);
         setProjectData(updated);
@@ -1088,6 +1172,8 @@ export function App() {
       diskChoice: storage.isDesktop(),
       warningMessage: storage.isDesktop() ? undefined : 'This permanently deletes the investigation from browser storage.',
       onConfirm: async (mode) => {
+        await drafts.discard((k) => k.startsWith(`${projectId}/`));
+        forgetGraphViews(projectId);
         await storage.deleteProject(projectId, mode);
         await loadWorkspaceData();
         showToast(
@@ -1116,6 +1202,7 @@ export function App() {
   const handleExportZip = async () => {
     if (!activeProjectId || !projectData) return;
     try {
+      await drafts.flush();
       const blob = await storage.exportProjectZip(activeProjectId);
       saveAs(blob, `${projectData.project.name.toLowerCase().replace(/[^a-z0-9]/g, '-')}-export.zip`);
       showToast('Project exported as canonical Markdown ZIP');
@@ -1175,9 +1262,7 @@ export function App() {
   // Import external tool output (reviewed in ImportDataModal).
   const handleCommitImport = async (records: ImportRecords) => {
     if (!activeProjectId) return;
-    await window.electronAPI?.history
-      ?.snapshot(activeProjectId, `Before importing ${importBatch?.tool || 'tool output'}`, 'import')
-      .catch(() => null);
+    if (!(await saveVersionFirst(activeProjectId, `Before importing ${importBatch?.tool || 'tool output'}`, 'Import anyway', 'import'))) throw new Error('Nothing was added: no version of the case could be saved first.');
     await persistImportRecords(activeProjectId, records);
     if (importBatch) markBatchAdded(importBatch);
     const updated = await storage.getProject(activeProjectId);
@@ -1196,9 +1281,7 @@ export function App() {
   // snapshot first, writes new Candidate records tagged "mcp", and dequeues applied items.
   const handleApplyAiProposals = async (records: ImportRecords, appliedProposalIds: string[]) => {
     if (!activeProjectId) return;
-    await window.electronAPI?.history
-      ?.snapshot(activeProjectId, 'Before applying AI proposals', 'import')
-      .catch(() => null);
+    if (!(await saveVersionFirst(activeProjectId, 'Before applying AI proposals', 'Apply anyway', 'import'))) throw new Error('Nothing was added: no version of the case could be saved first.');
     await persistImportRecords(activeProjectId, records);
     if (appliedProposalIds.length > 0) {
       await window.electronAPI?.mcp?.removeProposals(activeProjectId, appliedProposalIds).catch(() => 0);
@@ -1235,6 +1318,7 @@ export function App() {
     isElectron,
     onImported: finishCaseImport,
     showToast,
+    onError: (message) => void ask({ title: 'Import failed', message }),
   });
 
   // macOS shows one dialog for everything; other platforms and the browser offer archive and folder separately.
@@ -1328,6 +1412,8 @@ export function App() {
 
         {isElectron && isWin && !isFullScreen && <div className="w-[138px] shrink-0 pointer-events-none" />}
       </header>
+
+      {projectData && activeTab && <DesktopAppBanner />}
 
       {/* Main Body Below Top Header */}
       <div className="flex-1 flex overflow-hidden min-h-0">
@@ -1445,6 +1531,7 @@ export function App() {
 
           {projectData && !activeTab && (
             <WorkspaceStart
+              isDesktop={isElectron}
               importOneDialog={importOneDialog}
               onOpenGraph={() => openTab('graph', undefined, 'Interactive Graph')}
               onOpenOverview={() => openTab('overview', undefined, 'Project Overview')}
@@ -1458,10 +1545,12 @@ export function App() {
           )}
 
           {projectData && activeTab && (
-            <div key={`${activeProjectId ?? ''}:${activeTab.id}:${activeTab.type}`} className="h-full w-full t-view-enter">
+            <div key={`${projectData.project.id}:${activeTab.id}:${activeTab.type}`} className="h-full w-full t-view-enter">
+              <ErrorBoundary what="This view">
               {activeTab.type === 'graph' && (
                 <GraphView
                   projectData={projectData}
+                  tabId={activeTab.id}
                   selectedEntityId={selectedEntityId}
                   selectedRelationshipId={selectedRelationshipId}
                   onSelectEntity={(id) => {
@@ -1502,10 +1591,9 @@ export function App() {
               {activeTab.type === 'overview' && (
                 <ProjectOverview
                   projectData={projectData}
-                  onSaveProject={async (p) => {
-                    await storage.saveProject(p);
-                    markSaved();
-                  }}
+                  key={projectData.project.id}
+                  onSaveProject={(p, opts) => handleSaveProject(projectData.project.id, p, opts)}
+                  onLoadProject={async () => (await storage.getProject(projectData.project.id))?.project ?? null}
                   onOpenGraph={() => openTab('graph', undefined, 'Interactive Graph')}
                   onCreateEntity={() => setEntityModalOpen(true)}
                   onCreateRelationship={() => setRelModalOpen(true)}
@@ -1540,9 +1628,11 @@ export function App() {
                   }
                   return (
                     <EntityEditor
+                      key={draftKey(projectData.project.id, 'entity', entity.id)}
                       entity={entity}
                       projectData={projectData}
-                      onSave={handleSaveEntity}
+                      onSave={(record, opts) => handleSaveEntity(projectData.project.id, record, opts)}
+                      onLoad={() => loadFrom(projectData.project.id, (d) => d.entities, entity.id)}
                       onDelete={handleDeleteEntity}
                       onOpenEntity={openEntityTab}
                       onOpenRelationship={openRelationshipTab}
@@ -1555,7 +1645,6 @@ export function App() {
                         openTab('graph', undefined, 'Interactive Graph');
                       }}
                       onMerge={(id) => setMergeEntityId(id)}
-                      onDirtyChange={(dirty) => setTabDirty(activeTab.id, dirty)}
                     />
                   );
                 })()
@@ -1579,9 +1668,11 @@ export function App() {
                   }
                   return (
                     <RelationshipEditor
+                      key={draftKey(projectData.project.id, 'relationship', rel.id)}
                       relationship={rel}
                       projectData={projectData}
-                      onSave={handleSaveRelationship}
+                      onSave={(record, opts) => handleSaveRelationship(projectData.project.id, record, opts)}
+                      onLoad={() => loadFrom(projectData.project.id, (d) => d.relationships, rel.id)}
                       onDelete={handleDeleteRelationship}
                       onOpenEntity={openEntityTab}
                       onOpenSource={openSourceTab}
@@ -1612,10 +1703,12 @@ export function App() {
                   }
                   return (
                     <SourceEditor
+                      key={draftKey(projectData.project.id, 'source', src.id)}
                       source={src}
                       projectId={activeProjectId}
                       projectData={projectData}
-                      onSave={handleSaveSource}
+                      onSave={(record, opts) => handleSaveSource(projectData.project.id, record, opts)}
+                      onLoad={() => loadFrom(projectData.project.id, (d) => d.sources, src.id)}
                       onDelete={handleDeleteSource}
                       onOpenRelationship={openRelationshipTab}
                       onOpenEntity={openEntityTab}
@@ -1644,9 +1737,11 @@ export function App() {
                   }
                   return (
                     <NoteEditor
+                      key={draftKey(projectData.project.id, 'note', note.id)}
                       note={note}
                       projectData={projectData}
-                      onSave={handleSaveNote}
+                      onSave={(record, opts) => handleSaveNote(projectData.project.id, record, opts)}
+                      onLoad={() => loadFrom(projectData.project.id, (d) => d.notes, note.id)}
                       onDelete={handleDeleteNote}
                       onOpenEntity={openEntityTab}
                     />
@@ -1720,6 +1815,7 @@ export function App() {
                   }}
                 />
               )}
+              </ErrorBoundary>
             </div>
           )}
         </div>
@@ -1816,7 +1912,7 @@ export function App() {
         onClose={() => setEntityModalOpen(false)}
         onCreate={async (newEntity) => {
           if (!activeProjectId) return;
-          await handleSaveEntity(newEntity);
+          await handleSaveEntity(activeProjectId, newEntity, { auto: false });
           openTab('entity', newEntity.id, newEntity.name);
         }}
         defaultType={entityModalDefaultType}
@@ -1832,7 +1928,7 @@ export function App() {
           }}
           onCreate={async (newRel) => {
             if (!activeProjectId) return;
-            await handleSaveRelationship(newRel);
+            await handleSaveRelationship(activeProjectId, newRel, { auto: false });
             openTab('relationship', newRel.id, `Rel: ${newRel.type}`);
           }}
           projectData={projectData}
@@ -1856,7 +1952,11 @@ export function App() {
         filePathsToDelete={deleteModalState.filePaths}
         warningMessage={deleteModalState.warningMessage}
         diskChoice={deleteModalState.diskChoice}
+        versioned={storage.isDesktop()}
       />
+
+      {noticeDialog}
+      <DesktopAppDialog />
 
       <CommandPaletteModal
         isOpen={commandPaletteOpen}
@@ -1918,9 +2018,10 @@ export function App() {
         entityId={mergeEntityId}
         onConfirm={async (keepId, mergeIds) => {
           if (!activeProjectId || !projectData) return;
-          const plan = planMerge(projectData, keepId, mergeIds);
+          if ((await drafts.flush()) > 0) throw new Error(UNSAVED_EDITS);
+          const plan = planMerge((await storage.getProject(activeProjectId)) ?? projectData, keepId, mergeIds);
           // A merge rewrites many files; keep a way back.
-          await window.electronAPI?.history?.snapshot(activeProjectId, `Before merging into “${plan.keep.name}”`).catch(() => null);
+          if (!(await saveVersionFirst(activeProjectId, `Before merging into “${plan.keep.name}”`, 'Merge anyway'))) throw new Error('Not merged: no version of the case could be saved first.');
           await applyMerge(storage, activeProjectId, plan);
           plan.merged.forEach((m) => closeTab(`tab-entity-${m.id}`));
           setProjectData(await storage.getProject(activeProjectId));
@@ -1938,6 +2039,7 @@ export function App() {
           await loadWorkspaceData();
           const id = openProjectId ?? activeProjectId;
           if (id) {
+            forgetGraphViews(id); // it may have other nodes in other places now
             const data = await storage.getProject(id);
             setProjectData(data);
             const layout = await storage.getGraphLayout(id);
@@ -1966,6 +2068,8 @@ export function App() {
           const { mode, id, name } = vaultDialog;
           try {
             if (mode === 'lock') {
+              // A late save would write plain text next to the encrypted case.
+              if ((await drafts.flush()) > 0) return UNSAVED_EDITS;
               await storage.lockProject?.(id, pass);
               setVaultDialog(null);
               // Leave the locked case: open another one, or none.

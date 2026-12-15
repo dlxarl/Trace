@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import { usePreferences } from '@/services/preferences';
-import { useSaveStatus } from '@/services/saveStatus';
+import { describeSave, useSaveStatus } from '@/services/saveStatus';
 
-/** Next to an editor's title: Saving… / Unsaved changes while dirty, Saved for a few seconds after. */
+/** Next to an editor's title: what happens to unsaved edits, Saved for a few seconds after. */
 export const SaveBadge: React.FC<{ dirty: boolean }> = ({ dirty }) => {
   const { autosave } = usePreferences();
-  const { lastSavedAt } = useSaveStatus();
+  const status = useSaveStatus();
+  const { lastSavedAt } = status;
   const [, tick] = useState(0);
   useEffect(() => {
     if (!lastSavedAt || Date.now() - lastSavedAt >= 4000) return;
@@ -14,9 +15,10 @@ export const SaveBadge: React.FC<{ dirty: boolean }> = ({ dirty }) => {
     return () => clearTimeout(t);
   }, [lastSavedAt]);
   if (dirty) {
+    const { tone, text } = describeSave(status, autosave);
     return (
-      <span className="text-[10.5px] text-amber-400 shrink-0" role="status">
-        {autosave ? 'Saving…' : 'Unsaved changes'}
+      <span className={`text-[10.5px] shrink-0 ${tone === 'failed' ? 'text-rose-400' : 'text-amber-400'}`} role="status" title={status.error ?? undefined}>
+        {tone === 'failed' ? 'Not saved' : text}
       </span>
     );
   }

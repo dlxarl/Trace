@@ -1,3 +1,4 @@
+import { GetDesktopApp } from '@/components/common/DesktopApp';
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -177,7 +178,7 @@ export const ToolPanel: React.FC<ToolPanelProps> = ({
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {!desktop ? (
-            <span className="text-[11px] text-zinc-500">Desktop app only</span>
+            <GetDesktopApp />
           ) : systemTool ? (
             <button type="button" className="t-btn" disabled={!!job} onClick={onRefresh} title="Re-check PATH for this binary">
               <RefreshCw className="w-3.5 h-3.5" />

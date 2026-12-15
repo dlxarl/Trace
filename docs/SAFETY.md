@@ -4,7 +4,9 @@ All of this is about protecting your work and your connection. Features marked *
 
 ## Autosave
 
-Editors (entity, relationship, source, note) save about a second after you stop typing. A save that finishes while you keep typing never overwrites the newer text. Switch it off in **Settings → Saving** (or ⌘K → “autosave”); then only the Save button saves. The preference is per computer.
+Editors (entity, relationship, source, note) save about a second after you stop typing. A save that finishes while you keep typing never overwrites the newer text. Switch it off in **Settings → Saving** (or ⌘K → “autosave”); then changes wait until you press Save, or **Unsaved changes** in the status bar. The preference is per computer.
+
+Switching tabs or cases, closing the window and quitting save what you typed last. If something could not be written, the status bar shows **Not saved · Retry** with the reason, your text stays in the editor, and Trace asks before closing.
 
 ## Version history (desktop)
 

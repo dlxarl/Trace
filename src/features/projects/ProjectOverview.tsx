@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
 import { showInFileManager } from '@/utils/fileManager';
 import { Project, ProjectData, RELATIONSHIP_STATUSES, ENTITY_TYPES } from '@/types';
 import { getEntityTypeColor } from '@/components/common/EntityIcon';
@@ -6,12 +6,16 @@ import { StatusGlyph } from '@/components/common/StatusBadge';
 import { MarkdownEditor } from '@/components/common/MarkdownEditor';
 import { Network, Download, RefreshCw, Plus, Save, FolderOpen, Link2, FileInput, FileText, History, Lock, ScanText, Share } from 'lucide-react';
 import { ActionMenu } from '@/components/common/ActionMenu';
-import { useAutosave } from '@/hooks/useAutosave';
+import { useEditorDraft } from '@/hooks/useEditorDraft';
+import { draftKey } from '@/services/drafts';
 import { SaveBadge } from '@/components/common/SaveBadge';
 
 interface ProjectOverviewProps {
   projectData: ProjectData;
-  onSaveProject: (project: Project) => void;
+  /** Rejects when the case brief was not written. */
+  onSaveProject: (project: Project, opts: { auto: boolean }) => Promise<void>;
+  /** The case brief as stored now. */
+  onLoadProject: () => Promise<Project | null>;
   onOpenGraph: () => void;
   onCreateEntity: () => void;
   onCreateRelationship: () => void;
@@ -46,6 +50,7 @@ const TableHead: React.FC<{ title: string; right?: React.ReactNode }> = ({ title
 export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   projectData,
   onSaveProject,
+  onLoadProject,
   onOpenGraph,
   onCreateEntity,
   onCreateRelationship,
@@ -60,20 +65,16 @@ export const ProjectOverview: React.FC<ProjectOverviewProps> = ({
   onOpenEntity,
   onOpenInExplorer,
 }) => {
-  const [draft, setDraft] = useState<Project>({ ...projectData.project });
-  const [isDirty, setIsDirty] = useState<boolean>(false);
-
-  const updateDraft = (updates: Partial<Project>) => {
-    setDraft((prev) => ({ ...prev, ...updates }));
-    setIsDirty(true);
-  };
-
-  const handleSave = () => {
-    onSaveProject(draft);
-    setIsDirty(false);
-  };
-
-  useAutosave(isDirty, draft, handleSave);
+  const {
+    draft,
+    isDirty,
+    update: updateDraft,
+    save: handleSave,
+  } = useEditorDraft(projectData.project, {
+    draftKey: draftKey(projectData.project.id, 'overview', projectData.project.id),
+    onSave: onSaveProject,
+    load: onLoadProject,
+  });
 
   const total = projectData.entities.length;
   const relTotal = projectData.relationships.length;

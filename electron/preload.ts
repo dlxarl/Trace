@@ -113,6 +113,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     };
   },
 
+  /** `save` runs before the window closes and returns how many edits are still unsaved. */
+  onSaveBeforeClose: (save: () => Promise<number>) => {
+    const handler = () => {
+      save().then(
+        (unsaved) => ipcRenderer.send('edits:saved', unsaved),
+        () => ipcRenderer.send('edits:saved', null),
+      );
+    };
+    ipcRenderer.on('edits:save', handler);
+    ipcRenderer.send('edits:canSave', true);
+    return () => {
+      ipcRenderer.removeListener('edits:save', handler);
+      ipcRenderer.send('edits:canSave', false);
+    };
+  },
+
   // Platform & Window State
   platform: process.platform,
   /** 'nix' when started by the Nix flake's wrapper: updates come from Nix, not GitHub downloads. */

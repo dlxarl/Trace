@@ -14,7 +14,8 @@ interface GraphMinimapProps {
 }
 
 /**
- * Overview of the whole graph with the visible part framed. Click or drag to move there.
+ * Overview of the whole graph with the visible part framed. Click or drag to move there;
+ * scrolling and pinching act on the graph (useGraphGestures).
  * Nodes and links are drawn to a cached bitmap; panning only redraws the frame.
  */
 export const GraphMinimap: React.FC<GraphMinimapProps> = ({ cy, palette, onlyIds }) => {
@@ -139,7 +140,7 @@ export const GraphMinimap: React.FC<GraphMinimapProps> = ({ cy, palette, onlyIds
   };
 
   return (
-    <div className="absolute bottom-2 right-2 z-[9] border border-[var(--t-border)] rounded-[4px] overflow-hidden" style={{ background: palette.bg }}>
+    <div data-graph-surface="overview" className="absolute bottom-2 right-2 z-[9] border border-[var(--t-border)] rounded-[4px] overflow-hidden" style={{ background: palette.bg }}>
       <canvas
         ref={canvasRef}
         role="img"

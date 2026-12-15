@@ -76,6 +76,31 @@ export function serializeMarkdownFrontmatter(
   return `---\n${yamlStr}\n---\n\n${content}\n`;
 }
 
+/** Header fields Trace does not know. They are kept and written back as they were. */
+function unknownFields(frontmatter: Record<string, any>, known: readonly string[]): Record<string, any> | undefined {
+  const extra = Object.entries(frontmatter).filter(([k]) => !known.includes(k));
+  return extra.length > 0 ? Object.fromEntries(extra) : undefined;
+}
+
+/** Adds unknown fields to a header. They never replace a field of the record itself. */
+function addUnknownFields(frontmatter: Record<string, any>, extra?: Record<string, any>) {
+  for (const [k, v] of Object.entries(extra ?? {})) {
+    if (!(k in frontmatter)) frontmatter[k] = v;
+  }
+}
+
+/** A list from a handwritten header: `tags: one` means a list of one. */
+function listField(value: unknown): string[] {
+  if (Array.isArray(value)) return value;
+  return typeof value === 'string' || typeof value === 'number' ? [String(value)] : [];
+}
+
+const ENTITY_KEYS = ['id', 'type', 'name', 'aliases', 'created_at', 'updated_at', 'attributes', 'tags', 'custom_type'];
+const RELATIONSHIP_KEYS = ['id', 'type', 'source_entity', 'target_entity', 'directed', 'status', 'confidence', 'evidence', 'valid_from', 'valid_to', 'created_at'];
+const SOURCE_KEYS = ['id', 'type', 'title', 'url', 'accessed_at', 'source_type', 'reliability', 'credibility', 'archive_url', 'captures'];
+const NOTE_KEYS = ['id', 'type', 'title', 'tags', 'created_at', 'updated_at'];
+const PROJECT_KEYS = ['id', 'type', 'name', 'created_at', 'updated_at'];
+
 // Entity Serializers & Parsers
 export function parseEntityFile(raw: string, fallbackId: string): Entity {
   const { frontmatter, content } = parseMarkdownFrontmatter(raw);
@@ -87,26 +112,18 @@ export function parseEntityFile(raw: string, fallbackId: string): Entity {
       id: (frontmatter.id as string) || fallbackId,
       type: ((frontmatter.type as EntityType) || 'custom'),
       name: (frontmatter.name as string) || fallbackId,
-      aliases: Array.isArray(frontmatter.aliases) ? frontmatter.aliases : [],
+      aliases: listField(frontmatter.aliases),
       created_at: (frontmatter.created_at as string) || now,
       updated_at: (frontmatter.updated_at as string) || now,
       attributes: typeof frontmatter.attributes === 'object' && frontmatter.attributes ? frontmatter.attributes : {},
-      tags: Array.isArray(frontmatter.tags) ? frontmatter.tags : [],
+      tags: listField(frontmatter.tags),
       custom_type: frontmatter.custom_type as string | undefined,
       markdownBody: content,
-      extraFrontmatter: frontmatter,
+      extraFrontmatter: unknownFields(frontmatter, ENTITY_KEYS),
     };
   }
 
   const data = validated.data;
-  const extra: Record<string, any> = {};
-  const knownKeys = ['id', 'type', 'name', 'aliases', 'created_at', 'updated_at', 'attributes', 'tags', 'custom_type'];
-  for (const [k, v] of Object.entries(frontmatter)) {
-    if (!knownKeys.includes(k)) {
-      extra[k] = v;
-    }
-  }
-
   return {
     id: data.id,
     type: (data.type as EntityType) || 'custom',
@@ -118,7 +135,7 @@ export function parseEntityFile(raw: string, fallbackId: string): Entity {
     tags: data.tags || [],
     custom_type: data.custom_type,
     markdownBody: content,
-    extraFrontmatter: Object.keys(extra).length > 0 ? extra : undefined,
+    extraFrontmatter: unknownFields(frontmatter, ENTITY_KEYS),
   };
 }
 
@@ -138,9 +155,7 @@ export function serializeEntityFile(entity: Entity): string {
     frontmatter.custom_type = entity.custom_type;
   }
 
-  if (entity.extraFrontmatter) {
-    Object.assign(frontmatter, entity.extraFrontmatter);
-  }
+  addUnknownFields(frontmatter, entity.extraFrontmatter);
 
   const defaultBody = `# ${entity.name}\n\n## Summary\n\nAdd a summary of the available information.\n\n## Findings\n\nRecord observations and analysis.\n\n## Sources\n\nReference source files or external URLs.`;
   return serializeMarkdownFrontmatter(frontmatter, entity.markdownBody || defaultBody);
@@ -169,23 +184,15 @@ export function parseRelationshipFile(raw: string, fallbackId: string): Relation
       directed: frontmatter.directed !== false,
       status: ((frontmatter.status as RelationshipStatus) || 'candidate'),
       confidence: typeof frontmatter.confidence === 'number' ? frontmatter.confidence : null,
-      evidence: Array.isArray(frontmatter.evidence) ? frontmatter.evidence : [],
+      evidence: listField(frontmatter.evidence),
       ...relDates(frontmatter),
       created_at: (frontmatter.created_at as string) || now,
       markdownBody: content,
-      extraFrontmatter: frontmatter,
+      extraFrontmatter: unknownFields(frontmatter, RELATIONSHIP_KEYS),
     };
   }
 
   const data = validated.data;
-  const extra: Record<string, any> = {};
-  const knownKeys = ['id', 'type', 'source_entity', 'target_entity', 'directed', 'status', 'confidence', 'evidence', 'valid_from', 'valid_to', 'created_at'];
-  for (const [k, v] of Object.entries(frontmatter)) {
-    if (!knownKeys.includes(k)) {
-      extra[k] = v;
-    }
-  }
-
   return {
     id: data.id,
     type: data.type,
@@ -198,7 +205,7 @@ export function parseRelationshipFile(raw: string, fallbackId: string): Relation
     ...relDates(frontmatter),
     created_at: data.created_at || now,
     markdownBody: content,
-    extraFrontmatter: Object.keys(extra).length > 0 ? extra : undefined,
+    extraFrontmatter: unknownFields(frontmatter, RELATIONSHIP_KEYS),
   };
 }
 
@@ -217,9 +224,7 @@ export function serializeRelationshipFile(rel: Relationship): string {
     created_at: rel.created_at,
   };
 
-  if (rel.extraFrontmatter) {
-    Object.assign(frontmatter, rel.extraFrontmatter);
-  }
+  addUnknownFields(frontmatter, rel.extraFrontmatter);
 
   const defaultBody = `# Relationship: ${rel.type}\n\n## Explanation\n\nDescribe why this relationship is being considered.\n\n## Evidence\n\nDocument supporting and contradicting observations.`;
   return serializeMarkdownFrontmatter(frontmatter, rel.markdownBody || defaultBody);
@@ -265,12 +270,7 @@ export function parseSourceFile(raw: string, fallbackId: string): Source {
   const { frontmatter, content } = parseMarkdownFrontmatter(raw);
   const validated = SourceFrontmatterSchema.safeParse(frontmatter);
   const now = new Date().toISOString();
-  const knownKeys = ['id', 'type', 'title', 'url', 'accessed_at', 'source_type', 'reliability', 'credibility', 'archive_url', 'captures'];
-  const extra: Record<string, any> = {};
-  for (const [k, v] of Object.entries(frontmatter)) {
-    if (!knownKeys.includes(k)) extra[k] = v;
-  }
-  const extraFrontmatter = Object.keys(extra).length > 0 ? extra : undefined;
+  const extraFrontmatter = unknownFields(frontmatter, SOURCE_KEYS);
 
   if (!validated.success) {
     return {
@@ -315,9 +315,7 @@ export function serializeSourceFile(source: Source): string {
     captures: source.captures?.length ? JSON.parse(JSON.stringify(source.captures)) : undefined,
   };
 
-  if (source.extraFrontmatter) {
-    Object.assign(frontmatter, source.extraFrontmatter);
-  }
+  addUnknownFields(frontmatter, source.extraFrontmatter);
 
   const defaultBody = `# ${source.title}\n\n## Extract\n\nRecord the relevant excerpt.\n\n## Notes\n\nExplain what this source does and does not establish.`;
   return serializeMarkdownFrontmatter(frontmatter, source.markdownBody || defaultBody);
@@ -334,23 +332,15 @@ export function parseNoteFile(raw: string, fallbackId: string): Note {
       id: (frontmatter.id as string) || fallbackId,
       type: 'note',
       title: (frontmatter.title as string) || fallbackId,
-      tags: Array.isArray(frontmatter.tags) ? frontmatter.tags : [],
+      tags: listField(frontmatter.tags),
       created_at: (frontmatter.created_at as string) || now,
       updated_at: (frontmatter.updated_at as string) || now,
       markdownBody: content,
-      extraFrontmatter: frontmatter,
+      extraFrontmatter: unknownFields(frontmatter, NOTE_KEYS),
     };
   }
 
   const data = validated.data;
-  const extra: Record<string, any> = {};
-  const knownKeys = ['id', 'type', 'title', 'tags', 'created_at', 'updated_at'];
-  for (const [k, v] of Object.entries(frontmatter)) {
-    if (!knownKeys.includes(k)) {
-      extra[k] = v;
-    }
-  }
-
   return {
     id: data.id,
     type: 'note',
@@ -359,7 +349,7 @@ export function parseNoteFile(raw: string, fallbackId: string): Note {
     created_at: data.created_at || now,
     updated_at: data.updated_at || now,
     markdownBody: content,
-    extraFrontmatter: Object.keys(extra).length > 0 ? extra : undefined,
+    extraFrontmatter: unknownFields(frontmatter, NOTE_KEYS),
   };
 }
 
@@ -373,9 +363,7 @@ export function serializeNoteFile(note: Note): string {
     updated_at: note.updated_at,
   };
 
-  if (note.extraFrontmatter) {
-    Object.assign(frontmatter, note.extraFrontmatter);
-  }
+  addUnknownFields(frontmatter, note.extraFrontmatter);
 
   const defaultBody = `# ${note.title}\n\nAdd note content here...`;
   return serializeMarkdownFrontmatter(frontmatter, note.markdownBody ?? defaultBody);
@@ -395,19 +383,11 @@ export function parseProjectFile(raw: string, fallbackId: string): Project {
       created_at: (frontmatter.created_at as string) || now,
       updated_at: (frontmatter.updated_at as string) || now,
       markdownBody: content,
-      extraFrontmatter: frontmatter,
+      extraFrontmatter: unknownFields(frontmatter, PROJECT_KEYS),
     };
   }
 
   const data = validated.data;
-  const extra: Record<string, any> = {};
-  const knownKeys = ['id', 'type', 'name', 'created_at', 'updated_at'];
-  for (const [k, v] of Object.entries(frontmatter)) {
-    if (!knownKeys.includes(k)) {
-      extra[k] = v;
-    }
-  }
-
   return {
     id: data.id,
     type: 'project',
@@ -415,7 +395,7 @@ export function parseProjectFile(raw: string, fallbackId: string): Project {
     created_at: data.created_at || now,
     updated_at: data.updated_at || now,
     markdownBody: content,
-    extraFrontmatter: Object.keys(extra).length > 0 ? extra : undefined,
+    extraFrontmatter: unknownFields(frontmatter, PROJECT_KEYS),
   };
 }
 
@@ -428,9 +408,7 @@ export function serializeProjectFile(project: Project): string {
     updated_at: project.updated_at,
   };
 
-  if (project.extraFrontmatter) {
-    Object.assign(frontmatter, project.extraFrontmatter);
-  }
+  addUnknownFields(frontmatter, project.extraFrontmatter);
 
   const defaultBody = `# ${project.name}\n\n## Objective\n\nDescribe the investigation objective.\n\n## Notes\n\nAdd general project notes here.`;
   return serializeMarkdownFrontmatter(frontmatter, project.markdownBody || defaultBody);

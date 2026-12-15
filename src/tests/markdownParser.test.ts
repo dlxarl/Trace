@@ -8,6 +8,8 @@ import {
   serializeRelationshipFile,
   parseNoteFile,
   serializeNoteFile,
+  parseSourceFile,
+  serializeSourceFile,
   parseProjectFile,
   serializeProjectFile,
 } from '../services/markdownParser';
@@ -82,4 +84,31 @@ updated_at: '2026-01-01T00:00:00.000Z'
       expect(current.markdownBody).toBe(body);
     }
   });
+});
+
+describe('handwritten files with an incomplete header', () => {
+  // No dates at all, or dates without quotes (YAML reads those as Date): the header fails the schema.
+  const headers = { 'no dates': '', 'bare dates': 'created_at: 2024-01-02\nupdated_at: 2024-01-02\naccessed_at: 2024-01-02\n' };
+  for (const [label, dates] of Object.entries(headers)) {
+    it(`keeps edits when the file is saved (${label})`, () => {
+      const entity = parseEntityFile(`---\nid: p1\ntype: person\nname: Old\ntags: one\nmood: calm\n${dates}---\n\nText\n`, 'p1');
+      expect(entity.tags).toEqual(['one']);
+      const entityAgain = parseEntityFile(serializeEntityFile({ ...entity, name: 'New', tags: ['two'] }), 'p1');
+      expect(entityAgain).toMatchObject({ name: 'New', tags: ['two'], markdownBody: 'Text' });
+      expect(entityAgain.extraFrontmatter).toMatchObject({ mood: 'calm' });
+      expect(entityAgain.extraFrontmatter).not.toHaveProperty('name');
+
+      const rel = parseRelationshipFile(`---\nid: r1\ntype: knows\nsource_entity: a\ntarget_entity: b\n${dates}---\n\nText\n`, 'r1');
+      expect(parseRelationshipFile(serializeRelationshipFile({ ...rel, type: 'owns', status: 'confirmed' }), 'r1')).toMatchObject({ type: 'owns', status: 'confirmed' });
+
+      const source = parseSourceFile(`---\nid: s1\ntype: source\ntitle: Old\n${dates}---\n\nText\n`, 's1');
+      expect(parseSourceFile(serializeSourceFile({ ...source, title: 'New' }), 's1').title).toBe('New');
+
+      const note = parseNoteFile(`---\nid: n1\ntype: note\ntitle: Old\n${dates}---\n\nText\n`, 'n1');
+      expect(parseNoteFile(serializeNoteFile({ ...note, title: 'New' }), 'n1').title).toBe('New');
+
+      const project = parseProjectFile(`---\nid: c1\nname: Old\n${dates}---\n\nText\n`, 'c1');
+      expect(parseProjectFile(serializeProjectFile({ ...project, name: 'New' }), 'c1').name).toBe('New');
+    });
+  }
 });
